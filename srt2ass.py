@@ -28,7 +28,7 @@ def visual_order(texts):
     ends = sum(1 for b in bodies if TRAILING.search(b))
     return starts >= 5 and starts > 2 * ends
 # Subtitle-site adverts and release-name lines (Collateral 2026-11-17: ">>OpenSubtitles v3+ v0.0.4<<" + the .srt name)
-AD = re.compile(r"opensubtitles|subscene|subdl\.|addic7ed|podnapisi|www\.|https?://|>>.*<<|\.(srt|ass)\b", re.I)
+AD = re.compile(r"opensubtitles|subscene|subdl\b|addic7ed|podnapisi|www\.|https?://|>>.*<<|\.(srt|ass)\b", re.I)
 HEAD = """[Script Info]
 Title: {title}
 ScriptType: v4.00+

@@ -154,6 +154,33 @@ class RealTools(unittest.TestCase):
         names = {a["file_name"] for a in mux.info(video).get("attachments", [])}
         self.assertEqual(names, {"Tajawal-Regular.ttf", "Tajawal-Bold.ttf"})
 
+    def test_subtitle_is_lifted_off_letterbox_bars(self):
+        import subprocess
+        film = self.d / "Wide.mkv"                       # 2.39:1 picture with black bars inside 640x360, 10-bit like HDR
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x268:rate=10:duration=8",
+                        "-vf", "pad=640:360:0:46:black", "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=none",
+                        str(film)], check=True, capture_output=True)
+        top, bottom = mux.bars(str(film), 360, 8.0)
+        self.assertAlmostEqual(top, 46 / 360, delta=0.02)
+        self.assertAlmostEqual(bottom, 46 / 360, delta=0.02)
+        (self.d / "a.srt").write_text(SRT, encoding="utf-8")
+        ass = str(self.d / "a.ass")
+        srt2ass.convert(str(self.d / "a.srt"), ass, "T", style=dict(st.DEFAULT, margin=42))
+        self.assertTrue(mux.inside_picture(ass, top, bottom))
+        style = [x for x in open(ass, encoding="utf-8-sig").read().splitlines() if x.startswith("Style:")][0].split(",")
+        self.assertEqual(int(style[21]), 42 + round(bottom * 1080))          # bottom margin raised by the bar
+        self.assertFalse(mux.inside_picture(ass, top, bottom))               # a second mux never raises it twice
+        full = self.d / "Full.mkv"                                           # a 16:9 picture: nothing to lift
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10:duration=8",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(full)], check=True, capture_output=True)
+        self.assertEqual(mux.bars(str(full), 360, 8.0), (0.0, 0.0))
+
+    def test_subdl_banner_is_dropped(self):
+        srt = ("1\n00:00:01,100 --> 00:00:06,100\n• SubDL Subtitles v1.2.2 •\nBabyDriver(2017).WEB.AMAZON\n\n"
+               "2\n00:00:51,940 --> 00:00:53,780\nمصرف\n")
+        (self.d / "b.srt").write_text(srt, encoding="utf-8")
+        self.assertEqual(srt2ass.convert(str(self.d / "b.srt"), str(self.d / "b.ass"), "T", lang="ar"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
