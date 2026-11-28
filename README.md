@@ -34,6 +34,7 @@ without you lifting a finger.
 | ⏱️ **Timing you can trust** | Every subtitle is matched against the episode's audio; a consistent offset is corrected, an inconsistent one is held for review. |
 | 🔍 **Find & download** | Search movies, series and anime across your Stremio add-ons, check a release's real tracks, then send one episode, a season or a whole show. |
 | 🗣️ **Dub aware** | Files dubbed in your language skip subtitle work; subtitles burned into the picture are detected and left alone. |
+| 👪 **Family audit** *(optional)* | Tick it on a download and the title is held back from Jellyfin until you've reviewed every kissing, nudity or revealing scene it found. Your choices are blurred heavily, cut to cut; the rest of the film is left bit-identical, and you approve a proof sheet before it's added. |
 | 📺 **A real app** | Now, Discover, Weekly, News and Settings pages with progress, schedule, filler marks and news. The interface itself is English or Arabic. |
 | 🧹 **Tidy library** | Watched episodes go to the Recycle Bin a day after Jellyfin marks them played (you choose the delay). Movies are never touched. |
 
@@ -44,6 +45,9 @@ without you lifting a finger.
 - Windows 10 or 11 (64-bit)
 - About 1 GB free for the apps, plus room for your library
 - A Stremio account (free) with your add-ons, and Jellyfin (the installer can set it up)
+- *Optional, for the Family audit:* the `torch` and `open_clip_torch` packages from
+  [`requirements.txt`](requirements.txt) (an NVIDIA GPU makes the scan fast; a CPU works but is much slower). Without
+  them the Family audit box is simply hidden.
 
 ### With the installer (recommended)
 
@@ -138,6 +142,12 @@ flowchart LR
 5. **Mux & verify.** [`mux.py`](mux.py) adds the track as the default subtitle in a temporary copy, re-extracts it, and only then replaces the original.
 6. **Deliver.** The file goes into the right Jellyfin library, and a notification says it's ready.
 
+**Family audit** (when ticked on a download), between steps 5 and 6: [`family.py`](family.py) scans the film on the
+GPU for kissing, nudity and revealing scenes and widens each to its shot cuts. The title waits on the Now page while
+you mark each scene *Blur* or *Keep* (and add any it missed). Only the frames around your choices are re-encoded,
+HDR10 kept; the result must have the same frame count, decode cleanly at every join and match the original
+everywhere else. You check a proof sheet, approve it, and only then is it delivered.
+
 ## Your data stays yours
 
 Your settings, followed shows, Stremio session, history and logs live only on your PC, in files that are never part
@@ -157,13 +167,13 @@ filtering proxy that only reaches public addresses.
 ```powershell
 python -m unittest test_agent test_audit test_audit_fixes test_dkb test_fansub test_fillers test_mandatory_processing `
     test_robust test_stremio test_stremio_batch test_reliability test_shows test_settings test_news test_subtitle_style `
-    test_language test_setup
+    test_language test_setup test_family
 node test_picker.cjs
 node test_i18n.cjs        # every page string and message has an Arabic translation
 ```
 
-**319 tests**, all in temporary folders: real ffmpeg, ffprobe and MKVToolNix runs on tiny generated videos (in Arabic
-and English), Windows file locks, simulated crashes and restarts, the network proxy's rules, and the language checks
+**347 tests**, all in temporary folders: real ffmpeg, ffprobe and MKVToolNix runs on tiny generated videos (in Arabic
+and English), a real blur render checked frame by frame, Windows file locks, simulated crashes and restarts, the network proxy's rules, and the language checks
 for every supported language. They never touch real media. [`AGENTS.md`](AGENTS.md) has the rules for developing on
 a live system.
 
@@ -176,6 +186,7 @@ a live system.
 | [`agent.py`](agent.py) | The subtitle pipeline: find, style, time, mux, verify, deliver |
 | [`language.py`](language.py) | The 14 subtitle languages: codes, text checks, credits, right-to-left, default fonts |
 | [`library_processing.py`](library_processing.py) · [`processing_worker.py`](processing_worker.py) | Durable queue for downloads and library imports, each prepared in an isolated worker |
+| [`family.py`](family.py) · [`family_worker.py`](family_worker.py) · [`family.html`](family.html) | Family audit: scene scan, review page, cut-to-cut blur render, verification and proof sheet |
 | [`fansub.py`](fansub.py) | Ranks subtitles from Stremio add-ons by show rule, language check and timing |
 | [`srt2ass.py`](srt2ass.py) · [`subtitle_style.py`](subtitle_style.py) · [`audio_fit.py`](audio_fit.py) · [`mux.py`](mux.py) | Styling, the style editor and preview, audio timing, verified MKV mux |
 | [`hardsub.py`](hardsub.py) | Detects subtitles burned into the picture (Windows OCR) |
