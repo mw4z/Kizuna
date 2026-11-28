@@ -390,7 +390,7 @@ def render(video, ranges, work, progress=None):
 def _count(path):
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
                         "stream=nb_read_packets", "-of", "csv=p=0", str(path)], capture_output=True, text=True, creationflags=agent.NO_CF)
-    return int(r.stdout.strip() or 0)
+    return int(r.stdout.strip().split(",")[0] or 0)          # Dolby Vision adds an empty side-data field: "162072,"
 
 
 def _md5(path, a, t):
