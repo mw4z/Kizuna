@@ -176,6 +176,22 @@ class Api(unittest.TestCase):
             self.assertEqual(self.post("download", {"key": bad})["error"], "Invalid selection.")
 
 
+class Views(unittest.TestCase):
+    def test_full_width_of_a_letterboxed_frame_is_scored(self):
+        import numpy as np
+        a = np.zeros((360, 640, 3), np.uint8)
+        a[46:314] = 120                                                          # 2.39:1 picture between black bars
+        v = family.views(a)
+        self.assertIs(v[0], a)                                                   # CLIP's own view stays first
+        self.assertEqual([x.shape[:2] for x in v[1:]], [(268, 268)] * 4)         # bars trimmed, picture-height squares
+        self.assertTrue(all(x.min() == 120 for x in v[1:]))
+        a[46:314, -10:] = 200                                                    # the right edge is inside the last square
+        self.assertEqual(family.views(a)[-1][:, -1].min(), 200)
+        dark = np.zeros((360, 640, 3), np.uint8)
+        dark[170:190] = 90                                                       # a night frame: nothing trimmed
+        self.assertEqual([x.shape[:2] for x in family.views(dark)[1:]], [(360, 360)] * 4)
+
+
 class Count(unittest.TestCase):
     def test_dolby_vision_trailing_field(self):
         for out, n in (("162072,\n", 162072), ("288\n", 288), ("", 0)):
