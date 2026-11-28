@@ -26,6 +26,7 @@ from pathlib import Path
 import agent
 
 FPS = 2                      # scan rate (the calibration rate)
+CROPS = 4                    # squares across the picture width scored besides CLIP's own centre view
 GAP = 4.0                    # supporting frames closer than this belong to one scene
 PAD = 0.25                   # extra seconds blurred on each side of a shot
 SHEET_FPS = 4
@@ -91,8 +92,19 @@ def _frames(video, w=640, h=360):
             return
 
 
+def views(a, n=CROPS):
+    """The frame as CLIP sees it (its own centre square) plus n squares of the picture height spanning the full width,
+    letterbox bars trimmed: CLIP's centre crop alone never sees the outer ~45% of a 2.39:1 film (a kiss at the edge)."""
+    import numpy as np
+    lit = np.where(a.max(axis=(1, 2)) > 24)[0]
+    pic = a[lit[0]:lit[-1] + 1] if len(lit) and lit[-1] - lit[0] >= a.shape[0] // 2 else a   # dark frame: keep it whole
+    h, w = pic.shape[:2]
+    xs = sorted({round(i * (w - h) / (n - 1)) for i in range(n)}) if w > h else []
+    return [a] + [np.ascontiguousarray(pic[:, x:x + h]) for x in xs]
+
+
 def score(video, progress=None):
-    """-> per frame {"t", <kind>: group probability, <kind>_abs: best absolute similarity}."""
+    """-> per frame {"t", <kind>: group probability, <kind>_abs: best absolute similarity}, the highest over views()."""
     import torch
     from PIL import Image
     dev, model, pre, labels, tf = _models()
@@ -100,23 +112,25 @@ def score(video, progress=None):
     rows, batch = [], []
 
     def flush():
-        imgs = torch.stack([pre(Image.fromarray(a)) for _, a in batch]).to(dev)
+        crops = [(i, v) for i, a in batch for v in views(a)]
+        imgs = torch.stack([pre(Image.fromarray(v)) for _, v in crops]).to(dev)
         with torch.no_grad():
             f = model.encode_image(imgs)
             f /= f.norm(dim=-1, keepdim=True)
             sims = (f @ tf.T)
             pr = (100 * sims).softmax(dim=-1).cpu().numpy()
             sims = sims.cpu().numpy()
-        for (i, _), p, s in zip(batch, pr, sims):
-            row = {"t": i / FPS}
+        best = {}
+        for (i, _), p, s in zip(crops, pr, sims):
+            row = best.setdefault(i, {"t": i / FPS})
             for g, ix in groups.items():
-                row[g] = round(float(p[ix].sum()), 3)
-                row[g + "_abs"] = round(float(s[ix].max()), 3)
-            rows.append(row)
+                row[g] = max(row.get(g, 0.0), round(float(p[ix].sum()), 3))
+                row[g + "_abs"] = max(row.get(g + "_abs", 0.0), round(float(s[ix].max()), 3))
+        rows.extend(best[i] for i, _ in batch)
         batch.clear()
     for i, a in _frames(video):
         batch.append((i, a))
-        if len(batch) == 64:
+        if len(batch) == 32:                            # x5 views = 160 images per GPU batch
             flush()
             if progress:
                 progress(i / FPS)
