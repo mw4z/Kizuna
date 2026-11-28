@@ -16,6 +16,48 @@ def info(p):
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout)
 
 
+def bars(video, height, seconds, samples=7):
+    """(top, bottom) black bars encoded into the picture, as fractions of the frame height: the median of ffmpeg's
+    cropdetect at `samples` points (near-black scenes ignored). limit=0.1 is relative, so 10-bit HDR black counts."""
+    import re
+    import statistics
+    found = []
+    for k in range(1, samples + 1):
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-ss", f"{seconds * k / (samples + 1):.1f}", "-i", video, "-t", "1",
+                            "-map", "0:v:0", "-vf", "cropdetect=limit=0.1:round=2:reset=0", "-f", "null", "-"],
+                           capture_output=True, text=True, errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        m = re.findall(r"crop=\d+:(\d+):\d+:(\d+)", r.stderr)
+        if m and int(m[-1][0]) >= height * 0.4:
+            h, y = int(m[-1][0]), int(m[-1][1])
+            found.append((y, height - y - h))
+    if not found:
+        return 0.0, 0.0
+    top, bottom = statistics.median_low(found)
+    return max(0, top) / height, max(0, bottom) / height
+
+
+def inside_picture(ass, top, bottom):
+    """Raise the subtitle style margins by the letterbox bars so the text sits on the picture, not in a black bar
+    that a TV's zoom/aspect setting crops away (Baby Driver, The Town: 2.39:1 inside a 16:9 frame)."""
+    t = open(ass, encoding="utf-8-sig").read()
+    if "; Kizuna: inside picture" in t or not (top or bottom):
+        return False
+    import re
+    ry = float((re.search(r"^PlayResY:\s*([\d.]+)", t, re.M) or [0, 288])[1])
+
+    def lift(m):
+        f = m.group(1).split(",")
+        if len(f) == 23:                                   # Name ... Alignment(18), MarginL, MarginR, MarginV(21), Encoding
+            an = int(f[18])
+            bar = bottom if an in (1, 2, 3) else top if an in (7, 8, 9) else 0
+            f[21] = str(int(f[21]) + round(bar * ry))
+        return "Style: " + ",".join(f)
+    t = re.sub(r"^Style: (.*)$", lift, t, flags=re.M)
+    t = t.replace("[Script Info]", "[Script Info]\n; Kizuna: inside picture", 1)
+    open(ass, "w", encoding="utf-8-sig", newline="\n").write(t)
+    return True
+
+
 class Locked(PermissionError):
     """The new file is built and fully verified (`tmp`), only the swap over the original was refused."""
     def __init__(self, tmp):
@@ -31,6 +73,12 @@ def mux(video, ass, progress=None, check=None):
     """check(tmp) -> bool: extra verification of the built file; the original is only replaced when it passes."""
     src = info(video)
     tr = src["tracks"]
+    vid = next((t for t in tr if t["type"] == "video"), None)
+    try:                                                    # placement only: never the reason a mux fails
+        height = int(vid["properties"]["pixel_dimensions"].split("x")[1])
+        inside_picture(ass, *bars(video, height, src["container"]["properties"]["duration"] / 1e9))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
     old = [t["id"] for t in tr if t["type"] == "subtitles" and language.is_own(t["properties"].get("track_name"))]
     tr = [t for t in tr if t["id"] not in old]             # replace our earlier track, if any
     subs = [t for t in tr if t["type"] == "subtitles"]
