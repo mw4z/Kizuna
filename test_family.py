@@ -176,6 +176,13 @@ class Api(unittest.TestCase):
             self.assertEqual(self.post("download", {"key": bad})["error"], "Invalid selection.")
 
 
+class Count(unittest.TestCase):
+    def test_dolby_vision_trailing_field(self):
+        for out, n in (("162072,\n", 162072), ("288\n", 288), ("", 0)):
+            with patch.object(family.subprocess, "run", return_value=types.SimpleNamespace(stdout=out)):
+                self.assertEqual(family._count("film.mkv"), n)
+
+
 class RealRender(unittest.TestCase):
     """ffmpeg + mkvmerge on a 12 s synthetic film: only the keyframe span is re-encoded; everything else is identical."""
     def test_blur_is_inside_the_range_and_the_rest_is_bit_identical(self):
