@@ -185,8 +185,9 @@ async function tick(){
     <ul class="k-rows">${g.items.map(row).join('')}</ul></details></li>`).join(''));
   // weekly shows
   $('showCount').textContent=d.shows.length||'';
-  // titles stay original in every language (no translated names); posters come from the library
-  put('shows',d.shows.length?d.shows.map(s=>`<a class="k-card" href="/weekly" data-title="${esc(s.title)}"><div class="k-art">${s.poster?`<img src="${esc(s.poster)}" alt="" loading="lazy">`:`<span class="k-fallback" aria-hidden="true">${esc((s.title||'?')[0])}</span>`}</div>
+  // titles stay original in every language (no translated names); posters come from the library, or AniList's cover
+  // for a show with no episodes in Jellyfin yet (a new season you just followed)
+  put('shows',d.shows.length?d.shows.map(s=>`<a class="k-card" href="/weekly" data-title="${esc(s.title)}"><div class="k-art">${s.poster||s.cover?`<img src="${esc(s.poster||s.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:`<span class="k-fallback" aria-hidden="true">${esc((s.title||'?')[0])}</span>`}</div>
     <div class="k-card-title"><bdi>${esc(s.title)}</bdi></div><div class="k-card-meta">${s.latest?`${esc(s.latest)}${s.count?` · ${s.count} in library`:' · all watched'}`:'No episodes yet'}</div>${s.latest&&fill(s,+s.latest.split('E')[1])?`<div class="manual">${fill(s,+s.latest.split('E')[1])}</div>`:''}
     ${s.manual?'<div class="manual"><span class="k-tag accent">Typeset by hand</span></div>':''}
     <div class="airing">${s.at?`<div class="ep">Ep ${esc(s.next)}${s.total?` of ${esc(s.total)}`:''} · ${esc(K.day(s.at))}${fill(s,s.next)}</div><span class="cd" data-at="${s.at}"></span>`:'<span class="k-meta">No air date announced</span>'}</div></a>`).join('')

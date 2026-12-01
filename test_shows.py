@@ -529,6 +529,18 @@ class Linking(ShowsSandbox):
         self.assertEqual(linked["dkb"], {"release": "Kaiju Squad S2", "season": 2, "latest": 6})
         self.assertEqual(linked["stremio"]["offset"], 6 - 66)                     # library ep = Stremio ep - 60
 
+    def test_a_part_2_entry_is_not_a_season(self):
+        # SAKAMOTO DAYS 2026-12-02: "2nd Season" <- "Part 2" <- "SAKAMOTO DAYS" was followed as season 3
+        s2 = dict(self.media(333, "Kaiju 2nd Season", "Kaiju Season 2", 2027, prequel=222), status="NOT_YET_RELEASED")
+        part2 = self.media(222, "Kaiju Part 2", "Kaiju Part 2", 2025, prequel=111)
+        s1 = self.media(111, "Kaiju", "Kaiju", 2025)
+        answers = {333: s2, 222: part2, 111: s1}
+        with mock.patch.object(shows, "anilist", side_effect=lambda q, v: {"Media": answers[v["id"]]}):
+            self.assertEqual(shows.series_root(333)[2], 2)
+            self.assertEqual(shows.series_root(222)[2], 1)                      # the second half is still season 1
+        self.assertFalse(shows.CONTINUES.search("Ranma 1/2"))
+        self.assertFalse(shows.CONTINUES.search("Departures"))
+
     def test_unaired_arc_joins_its_series_as_the_next_season(self):
         # MASHLE 2026-12-01: "MASHLE: Sanma ... -hen" (2027) <- "MASHLE: Kami ... -hen" <- "Mashle"; it got its own
         # "(2027)" folder, a "MASHLE: ..." release name the form then refused, and 29 s of lookups
