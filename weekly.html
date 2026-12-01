@@ -46,7 +46,9 @@ details.adv summary{cursor:pointer;color:var(--k-text-2);font-size:12.5px;margin
 <main class="k-page">
 <div class="head"><div><h1 class="k-title">Weekly</h1>
 <p class="k-lede">Shows you follow are fetched as each episode releases, get subtitles in your language and land in Jellyfin. DKB and your Stremio add-ons both look; whichever has the episode first is used.</p></div>
-<button class="k-btn" id="check" type="button">Check for new episodes</button></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="k-btn" id="check" type="button">Check for new episodes</button>
+<button class="k-btn" id="pause" type="button" aria-pressed="false">Pause downloads</button></div></div>
+<p class="err" id="pausedNote" role="status" hidden>Weekly downloads are paused: nothing new is fetched from DKB or Stremio until you resume.</p>
 <div class="k-note" id="topMsg" role="status" style="margin-top:14px"></div>
 
 <section class="k-section" style="margin-top:28px" aria-labelledby="hFollow">
@@ -97,7 +99,7 @@ const art=(src,title)=>src?`<img src="${esc(src)}" alt="" loading="lazy">`:`<spa
 let following=[],editing=null,linked=null;const poster={};
 
 async function loadList(){
- try{const d=await api('shows');following=d.shows;$('count').textContent=following.length||'';
+ try{const d=await api('shows');following=d.shows;$('count').textContent=following.length||'';showPaused(!!d.paused);
   if(K.lang==='ar')following.forEach(s=>{if(s.local_poster)s.poster=s.local_poster});   // titles stay original
   $('list').innerHTML=following.length?following.map((s,i)=>{const st=s.stremio;
    return `<div class="follow" data-title="${esc(s.folder)}"><div class="k-art">${art(s.poster,s.folder)}</div><div style="min-width:0">
@@ -171,5 +173,10 @@ $('form').addEventListener('submit',async e=>{e.preventDefault();const st=linked
  catch(err){say($('fMsg'),err.message,'bad')}finally{$('save').disabled=false}});
 $('check').onclick=async()=>{$('check').disabled=true;try{await api('shows-check',{});say($('topMsg'),'Checking DKB and Stremio now. New episodes appear on the Now page.','ok')}
  catch(e){say($('topMsg'),e.message,'bad')}finally{setTimeout(()=>$('check').disabled=false,5000)}};
+function showPaused(on){$('pausedNote').hidden=!on;$('pause').textContent=K.t(on?'Resume downloads':'Pause downloads');
+ $('pause').setAttribute('aria-pressed',String(on));$('pause').className=on?'k-btn k-btn-primary':'k-btn';$('check').disabled=on}
+$('pause').onclick=async()=>{const on=$('pause').getAttribute('aria-pressed')!=='true';$('pause').disabled=true;   // stops the episode downloading now too
+ try{const r=await api('shows-pause',{paused:on});showPaused(r.paused);say($('topMsg'),r.paused?'Paused. The episode that was downloading was stopped.':'Resumed. Checking for new episodes now.','ok')}
+ catch(e){say($('topMsg'),e.message,'bad')}finally{$('pause').disabled=false}};
 loadList();loadNow();
 </script></body></html>
