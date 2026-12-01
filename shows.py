@@ -568,13 +568,17 @@ def remove(release):
         show = next((x for x in items if x["release"] == release), None)
         if not show:
             raise ShowError("That show isn't followed any more. Reload the page.")
-        if busy(show):
-            raise ShowError("An episode of this show is still being downloaded or prepared. Remove it once that has finished.")
+        # never refused: the fetchers re-check "still followed" before every episode and stop after the current one
+        downloading = busy(show)
         save([x for x in items if x is not show])
         request_reset(release)                         # following it again later starts fresh
+    wake_dkb.set()
+    wake_stremio.set()
     source, target = Path(agent.LIBRARY) / show["folder"], Path(cleanup.ANIME) / show["folder"]
     note = "Its folder stays in Weekly Anime."
-    if source.is_dir() and any(source.iterdir()):
+    if downloading:                                    # an episode is still being written there: don't move the folder
+        note = "An episode that was already downloading will finish; its folder stays in Weekly Anime."
+    elif source.is_dir() and any(source.iterdir()):
         if target.exists():
             note = f"An Anime folder named '{show['folder']}' already exists, so its Weekly Anime folder was left in place."
         else:
@@ -769,6 +773,11 @@ def stremio_poll():
                     agent.log(f"Stremio weekly: downloaded {show['folder']} {ep_tag}")
                 elif job["status"] == "cancelled":
                     state["skipped"][key] = "cancelled"   # the user stopped it; DKB may still bring it
+                    # ... and this show waits for the next check instead of starting its next episode at once:
+                    # Cancel never let you remove a show (Sakamoto Days 2026-12-01: E05, E07, E08 back to back)
+                    release_claim(release, ep_tag)
+                    write_state(state)
+                    break
                 else:
                     failed(state, key, show, ep_tag, job.get("stage", ""))
             except Busy:

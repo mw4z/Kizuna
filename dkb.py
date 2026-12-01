@@ -90,6 +90,10 @@ def save(state):
 
 
 def candidates(state, show, releases):
+    # titles it can't read (a "Special", or every title of a show removed during this check) are skipped, never a crash
+    releases = [(t, u) for t, u in releases if episode(t)[1]]
+    if not releases:
+        return []
     # Persist the initial snapshot before any downloads: installation never backfills.
     if show not in state["baseline"]:
         followed = shows.match(show) or {}
@@ -185,11 +189,15 @@ def poll(folder, ready, initialize_only=False):
                 continue
             for title, url in pending:
                 wanted = episode(title)
+                if not all(wanted):                                 # a title it can't read: skip it, not the show
+                    continue
                 key = "|".join(wanted)
                 if key in state["done"]:
                     continue
                 path = existing(folder, wanted)
                 followed = shows.match(show)
+                if not followed or not followed.get("dkb"):
+                    break                                           # removed (or DKB turned off) during this check
                 if not path and followed and shows.have_episode(followed, wanted[1]):
                     state["done"][key] = "from another source"      # Stremio was faster
                     save(state)

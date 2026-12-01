@@ -33,6 +33,14 @@ details.adv summary{cursor:pointer;color:var(--k-text-2);font-size:12.5px;margin
 .sk-card .k-sk+.k-sk{aspect-ratio:auto;height:12px;margin-top:10px;width:80%}
 [dir=rtl] .src-line .k-meta{direction:rtl}
 @media (max-width:600px){.follow{grid-template-columns:40px minmax(0,1fr)}.acts{grid-column:1/-1}.two{grid-template-columns:1fr}}
+/* the Follow lookup takes ~10 s (AniList, DKB, every Stremio add-on): show it on the card that was clicked */
+.k-card[aria-busy="true"]{position:relative;pointer-events:none}
+.k-card[aria-busy="true"]::after{content:attr(data-wait);position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;
+ padding-bottom:28%;background:rgba(10,10,14,.62);color:#fff;font-size:.82rem;border-radius:inherit;z-index:1}
+.k-card[aria-busy="true"]::before{content:"";position:absolute;z-index:2;top:38%;left:50%;width:36px;height:36px;margin:-18px 0 0 -18px;
+ border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:k-spin .8s linear infinite}
+@keyframes k-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.k-card[aria-busy="true"]::before{animation-duration:2.4s}}
 </style></head><body>
 <header class="k-top"></header>
 <main class="k-page">
@@ -138,7 +146,8 @@ function openForm(l,show){editing=show||null;say($('fMsg'),'');
   if(st){$('srcStremio').className='src';$('fStremio').checked=!!st.on;$('dStremio').textContent=`Linked to season ${st.season}${st.offset?`, offset ${st.offset}`:''}${show.stremio_after!=null?` · following after episode ${show.stremio_after}`:''}.`}}
  else sources(l);
  $('dlg').showModal()}
-async function pick(c,card){say($('gridMsg'),`Looking for ${c.title} on DKB and in your Stremio add-ons. This takes a few seconds…`);card.setAttribute('aria-busy','true');
+async function pick(c,card){say($('gridMsg'),`Looking for ${c.title} on DKB and in your Stremio add-ons. This takes a few seconds…`);
+ card.dataset.wait=K.t('Finding sources…');card.setAttribute('aria-busy','true');
  try{const l=await api('shows-link',{anilist:String(c.anilist)});poster[l.anilist]=c.poster;say($('gridMsg'),'');openForm(l)}
  catch(e){say($('gridMsg'),e.message,'bad')}finally{card.removeAttribute('aria-busy')}}
 $('grid').addEventListener('click',e=>{const b=e.target.closest('[data-pick]');if(b&&b.getAttribute('aria-disabled')!=='true'&&!b.hasAttribute('aria-busy'))pick(cards[+b.dataset.pick],b)});
