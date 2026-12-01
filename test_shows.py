@@ -73,6 +73,13 @@ class List(ShowsSandbox):
         self.assertEqual(shows.match("Kaiju")["folder"], "Kaiju Squad (2024)")
         self.assertIsNone(shows.match("Kaijuu"))
 
+    def test_group_tag_and_case_do_not_hide_the_show(self):
+        self.follow(show(release="Kusuriya no Hitorigoto", folder="The Apothecary Diaries (2023)"), show(release="Ranma", folder="Ranma (2024)"))
+        self.assertEqual(shows.match("[SubsPlease] Kusuriya no Hitorigoto - 1221 (1080p)")["folder"], "The Apothecary Diaries (2023)")
+        target = agent.library_target("[Erai-raws] Kusuriya No Hitorigoto - S03E05 [1080p].mkv")
+        self.assertIn(os.path.join("The Apothecary Diaries (2023)", "Season 03"), target)
+        self.assertNotIn("Ranma (2024)", agent.library_target("[DKB] Ranmaru Kids - S01E01 [1080p].mkv"))
+
     def test_policy_and_dkb_names(self):
         self.follow(show(policy="manual"), show(release="Moon", folder="Moon (2025)", dkb=False))
         import fansub

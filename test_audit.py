@@ -48,6 +48,9 @@ class Sandbox(unittest.TestCase):
         self.anime = os.path.join(self.tmp, "anime")
         os.makedirs(self.anime)
         self.patches.append(mock.patch.object(cleanup, "ANIME", self.anime))      # never the real Anime folder
+        import fansub                                     # the test show rules, never the private subtitle_policy.json
+        self.patches.append(mock.patch.object(fansub, "POLICY_FILE", os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "fixtures", "subtitle_policy.json")))
         for p in self.patches:
             p.start()
         os.makedirs(agent.WORK)

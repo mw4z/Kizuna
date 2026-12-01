@@ -97,6 +97,25 @@ class Style(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("{\\an1\\pos(429,933)\\fs30}"), lines[-1])     # 10/26 of 78, same place
         self.assertTrue(all(not l.startswith("{") for l in lines[:-1]))                    # dialogue: the user's style
 
+    def test_dialogue_starting_with_a_sign_keeps_the_dialogue_style(self):
+        layout = ("[Script Info]\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\n"
+                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+                  "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+                  "MarginR, MarginV, Encoding\n"
+                  "Style: Default,Arial,26,&H00FFFFFF,&H000000FF,&H0,&H0,-1,0,0,0,100,100,0,0,1,1,0,2,10,10,20,0\n"
+                  "Style: Sign,Arial,10,&H00FFFFFF,&H000000FF,&H0,&H0,-1,0,0,0,100,100,0,0,1,1,0,8,10,10,20,0\n"
+                  "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                  "Dialogue: 0,0:00:05.00,0:00:07.00,Sign,,0,0,0,,لافتة\n"
+                  "Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,كلام مسموع\n")
+        srt = "1\n00:00:05,000 --> 00:00:07,000\nكلام مسموع\n"
+        with tempfile.TemporaryDirectory() as folder:
+            d = Path(folder)
+            (d / "o.ass").write_text(layout, encoding="utf-8")
+            (d / "a.srt").write_text(srt, encoding="utf-8")
+            srt2ass.convert(str(d / "a.srt"), str(d / "a.ass"), "T", lang="ar", layout=str(d / "o.ass"))
+            line = [l.split(",", 9)[9] for l in (d / "a.ass").read_text(encoding="utf-8-sig").splitlines() if l.startswith("Dialogue")][0]
+        self.assertFalse(line.startswith("{"), line)                    # not shrunk and moved to the top
+
     def test_every_listed_font_file_is_shipped(self):
         for family, files in st.FONTS.items():
             for f in files:

@@ -17,6 +17,19 @@ FILE = Path(agent.HERE) / "library-processing.json"
 ROOT = Path(agent.WORK) / "library-processing"
 _guard = threading.RLock()
 _processor = threading.Lock()
+_family_busy = threading.Lock()         # the family thread: never the subtitle queue's lock, so it keeps flowing
+
+
+def _family_job(key):
+    try:
+        with _guard:
+            record = read().get(key)
+        if record and record["status"] == "family":
+            process_record(key, record)
+    except Exception as error:
+        agent.log(f"Family audit thread: {type(error).__name__}: {str(error)[:160]}")
+    finally:
+        _family_busy.release()
 MEDIA = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm"}
 
 
@@ -182,6 +195,11 @@ def submit(path, destination, metadata=None, progress=None, manual=False):
 def process_record(key, record, progress=None):
     folder = ROOT / key
     destination = Path(record["destination"])
+    if record.get("published_signature") and destination.exists() and signature(destination) == record["published_signature"]:
+        # already in the library (a crash between publishing and saving "done"), also for a released family title
+        record.update(status="done", stage="Subtitles verified and saved to Jellyfin", pct=100, completed_signature=signature(destination))
+        save_record(key, record)
+        return record
     if record["status"] == "family":                      # held for the family audit: driven by family_step
         return family_step(key, record)
     import psutil
@@ -200,10 +218,6 @@ def process_record(key, record, progress=None):
         for name in ("raw.media", "media.mkv"):                 # queued before this guard existed
             (folder / name).unlink(missing_ok=True)
         return leave_unchanged(key, source, destination, record, reason)
-    if record.get("published_signature") and destination.exists() and signature(destination) == record["published_signature"]:
-        record.update(status="done", stage="Subtitles verified and saved to Jellyfin", pct=100, completed_signature=signature(destination))
-        save_record(key, record)
-        return record
     record.update(status="running", stage="Preparing subtitles and checking timing", pct=0)
     save_record(key, record)
     (folder / "metadata.json").write_text(json.dumps(dict(record["metadata"], _backup=record["backup"]), ensure_ascii=False), encoding="utf-8")
@@ -255,7 +269,7 @@ def process_record(key, record, progress=None):
             record.update(status="family", stage="Family audit: looking for scenes to review", pct=0, retry_at=0,
                           family={"phase": "scan", "result": result, "source": "media.mkv" if result.get("ready") else "raw.media"})
             save_record(key, record)
-            return family_step(key, record)
+            return record             # the poll runs the hours-long scan, not this download's thread (it holds the locks)
         finish(key, record, folder, result)
     except Exception as error:
         record.update(status="waiting", stage="Subtitle preparation or delivery failed; original retained. Automatic retry scheduled.",
@@ -289,6 +303,29 @@ FAMILY_STAGE = {"scan": "Family audit: looking for scenes to review", "review": 
                 "release": "Family audit approved: adding to the library"}
 
 
+def _family_worker_alive(folder):
+    import psutil
+    try:
+        arguments = psutil.Process(int((folder / "family-worker.pid").read_text(encoding="ascii"))).cmdline()
+        return any(Path(a).name == "family_worker.py" for a in arguments) and str(folder) in arguments
+    except (OSError, ValueError, psutil.Error):
+        return False
+
+
+def _kill_tree(process):
+    import psutil
+    try:
+        for child in psutil.Process(process.pid).children(recursive=True):
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+    except psutil.Error:
+        pass
+    process.kill()
+    process.wait()
+
+
 def family_step(key, record):
     """Run the next automatic step of a held title: scan, render (+proof), or release after approval."""
     folder, fam = ROOT / key, record["family"]
@@ -305,20 +342,36 @@ def family_step(key, record):
             finish(key, record, folder, fam["result"])
             save_record(key, record)
             return record
+        if _family_worker_alive(folder):                 # survived a watcher restart: never a second one on this folder
+            record.update(retry_at=time.time() + 60)
+            save_record(key, record)
+            return record
         record.update(stage=FAMILY_STAGE[phase], pct=0)
         save_record(key, record)
-        r = subprocess.run([sys.executable, str(Path(agent.HERE) / "family_worker.py"), str(folder), phase, fam["source"]],
-                           capture_output=True, text=True, timeout=6 * 3600, creationflags=agent.NO_CF)
+        (folder / "family-result.json").unlink(missing_ok=True)
+        with subprocess.Popen([sys.executable, str(Path(agent.HERE) / "family_worker.py"), str(folder), phase, fam["source"]],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=agent.NO_CF) as process:
+            try:
+                code = process.wait(timeout=6 * 3600)
+            except subprocess.TimeoutExpired:
+                _kill_tree(process)                          # ffmpeg/x265 children too, not just the Python worker
+                raise TimeoutError("the family worker ran longer than 6 hours") from None
         out = json.loads((folder / "family-result.json").read_text(encoding="utf-8")) if (folder / "family-result.json").exists() else {}
-        if r.returncode or not out.get("ok"):
-            raise RuntimeError(out.get("error") or r.stderr[-200:] or "family worker failed")
+        if code or not out.get("ok"):
+            raise RuntimeError(out.get("error") or "family worker failed")
         fam["phase"] = "review" if phase == "scan" else "proof"
+        fam.pop("error", None)
         record.update(stage=FAMILY_STAGE[fam["phase"]], pct=100, retry_at=None)
         record.pop("attempts", None)
     except Exception as error:
-        record.update(stage=f"Family audit failed ({type(error).__name__}); retrying automatically. Not added to the library.",
-                      retry_at=backoff(record, 1800))
         agent.log(f"Family audit: {Path(record['destination']).name}: {type(error).__name__}: {str(error)[:160]}")
+        if phase == "render":                            # a scene list that cannot be rendered: back to the user
+            fam.update(phase="review", error=str(error)[:300])
+            record.update(stage="Family audit: the edit failed; check the scenes and apply again. Not added to the library.",
+                          retry_at=None)
+        else:
+            record.update(stage=f"Family audit failed ({type(error).__name__}); retrying automatically. Not added to the library.",
+                          retry_at=backoff(record, 1800))
     save_record(key, record)
     return record
 
@@ -337,7 +390,8 @@ def family_review(key):
     folder = ROOT / key
     review = json.loads((folder / "review.json").read_text(encoding="utf-8")) if (folder / "review.json").exists() else {"scenes": [], "added": []}
     return {"key": key, "name": Path(record["destination"]).stem, "phase": record["family"]["phase"], "stage": record["stage"],
-            "scenes": review["scenes"], "added": review["added"], "proof": (folder / "proof.jpg").exists()}
+            "scenes": review["scenes"], "added": review["added"], "proof": (folder / "proof.jpg").exists(),
+            "error": record["family"].get("error", "")}
 
 
 def _save_review(key, change):
@@ -364,15 +418,26 @@ def family_decide(key, scene, decision):
     return _save_review(key, change)
 
 
+def _duration(video):
+    """Length in seconds (None when ffprobe cannot tell)."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+                       capture_output=True, text=True, creationflags=agent.NO_CF)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return None
+
+
 def family_add(key, start, end):
     """A scene the scan missed, by time (seconds); it is blurred from the cut before it to the cut after it."""
     try:
         a, b = float(start), float(end)
     except (TypeError, ValueError):
         a = b = -1
+    length = _duration(ROOT / key / _family(key, ("review",))["family"]["source"])
 
     def change(review, error):
-        if not 0 <= a < b or b - a > 900:
+        if not 0 <= a < b or b - a > 900 or (length and b > length):   # past the end it could never be rendered
             raise error("Enter a start and end time inside the film (at most 15 minutes apart).")
         review["added"].append({"from": round(a, 2), "to": round(b, 2)})
     return _save_review(key, change)
@@ -506,7 +571,7 @@ def cancel(key):
         record = read().get(key)
         if not record or record["status"] in ("done", "cancelled"):
             raise stremio.UserError("That episode is no longer waiting.")
-        if record["status"] == "running":
+        if record["status"] == "running" or (record["status"] == "family" and _family_worker_alive(ROOT / key)):
             raise stremio.UserError("It is being prepared right now. Try again when it finishes.")
         record.update(status="cancelled", stage="Cancelled", retry_at=None)
         save_record(key, record)
@@ -521,7 +586,8 @@ def retry(key):
     import stremio
     with _guard:
         record = read().get(key)
-        if not record or record["status"] not in ("waiting", "pending"):
+        family_step_due = record and record["status"] == "family" and record["family"]["phase"] in ("scan", "render", "release")
+        if not record or (record["status"] not in ("waiting", "pending") and not family_step_due):
             raise stremio.UserError("That episode is not waiting for a check.")
         record["retry_at"] = 0
         save_record(key, record)
@@ -544,6 +610,10 @@ def poll(observed):
                     pass
         held = record["status"] == "family" and record["family"]["phase"] in ("review", "proof")
         if record["status"] not in ("done", "cancelled") and not held and (record.get("retry_at") or 0) <= time.time():
+            if record["status"] == "family":               # hours of scan/render: own thread, one at a time (one GPU)
+                if _family_busy.acquire(blocking=False):
+                    threading.Thread(target=_family_job, args=(key,), daemon=True, name="family").start()
+                continue
             if not _processor.acquire(blocking=False):
                 continue
             try:

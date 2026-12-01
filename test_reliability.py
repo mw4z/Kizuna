@@ -579,6 +579,38 @@ class DownloadControls(unittest.TestCase):
         s.download(*args)
         return None, self.submit
 
+    def addon_subtitle_source(self, url):
+        probe = {"streams": [{"index": 0, "codec_type": "video"}, {"index": 1, "codec_type": "audio"},
+                             {"index": 2, "codec_type": "subtitle", "codec_name": "ass", "tags": {"language": "ara"}}],
+                 "format": {"duration": "10"}}
+        return {"video": {"type": "movie", "meta": {"name": "T"}}, "stream": {}, "probe": probe,
+                "external": {"x1": {"url": url, "lang": "ara"}}}
+
+    def test_addon_subtitle_converts_only_itself_and_keeps_the_ass_fansub(self):
+        seen = []
+
+        def popen(cmd, *a, **k):
+            seen.append(cmd)
+            raise OSError("stop after building the command")
+        with mock.patch.object(s, "input_args", lambda src: ["-i", "in.mkv"]), \
+                mock.patch.object(s, "safe_url", lambda u: u), mock.patch.object(s.subprocess, "Popen", popen):
+            s._job_lock.acquire()
+            s.download(self.addon_subtitle_source("https://subs.example/a.srt"), "none", "x1", self.d / "lib" / "T.mkv",
+                       {"status": "running", "started": time.time()})
+        cmd = seen[0]
+        self.assertIn("-c:s:0", cmd)                              # the add-on subtitle becomes SRT ...
+        self.assertNotIn("-c:s", cmd)                             # ... but no blanket conversion of every subtitle
+        self.assertIn("0:2", cmd)                                 # the Arabic ASS fansub is kept, copied as ASS
+
+    def test_dead_subtitle_host_moves_on_to_the_next_release(self):
+        job = {"status": "running", "started": time.time()}
+        popen = mock.Mock(side_effect=AssertionError("ffmpeg must not start"))
+        with mock.patch.object(s, "input_args", lambda src: ["-i", "in.mkv"]), mock.patch.object(s.subprocess, "Popen", popen):
+            s._job_lock.acquire()
+            s.download(self.addon_subtitle_source("http://10.0.0.5/a.srt"), "none", "x1", self.d / "lib" / "T.mkv", job)
+        popen.assert_not_called()                                 # refused at the private address itself
+        self.assertEqual((job["status"], job["retryable"]), ("failed", True))   # a batch tries another release
+
     def test_cancel_while_the_source_is_still_resolving(self):
         source, patch = self.source(self.long, on_resolve=s._cancel_job.set)
         dest = self.d / "lib" / "T.mkv"
@@ -907,7 +939,8 @@ class Requirements(unittest.TestCase):
         here = Path(__file__).parent
         local = {p.stem for p in here.glob("*.py")}
         listed = {re.split(r"[=<> ]", line.strip())[0].lower()
-                  for line in (here / "requirements.txt").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
+                  for req in ("requirements.txt", "requirements-family.txt")
+                  for line in (here / req).read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")}
         missing = set()
         for path in here.glob("*.py"):
             if path.name.startswith("test_"):

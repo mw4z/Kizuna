@@ -4,6 +4,7 @@ os.environ.setdefault("KIZUNA_SUBTITLE_LANGUAGE", "ar")
 import json
 from pathlib import Path
 import subprocess
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,8 @@ import family
 import library_processing as lp
 import stremio as s
 from test_audit import Sandbox
+
+REAL_POPEN = subprocess.Popen
 
 
 def row(t, strength=0.3, **p):
@@ -89,9 +92,27 @@ class HeldCycle(Sandbox):
         (self.folder / "family-result.json").write_text('{"ok": true}', encoding="utf-8")
         return types.SimpleNamespace(returncode=0, stderr="")
 
+    def fake_popen(self, *a, **k):
+        if not any(str(x).endswith("family_worker.py") for x in a[0]):
+            return REAL_POPEN(*a, **k)                    # ffprobe (scene length checks) still runs for real
+        test = self
+
+        class Proc:
+            pid = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def wait(self, timeout=None):
+                return test.fake_worker(*a, **k).returncode
+        return Proc()
+
     def test_review_apply_proof_approve_release(self):
         published = []
-        with patch.object(lp.subprocess, "run", side_effect=self.fake_worker), \
+        with patch.object(lp.subprocess, "Popen", side_effect=self.fake_popen), \
                 patch.object(lp, "publish", side_effect=lambda k, r, f: published.append((f / "media.mkv").read_bytes()) or r.update(status="done")):
             record = dict(lp.read()[self.key])
             lp.save_record(self.key, record)
@@ -125,9 +146,60 @@ class HeldCycle(Sandbox):
         self.assertEqual(lp.read()[self.key]["status"], "done")
         self.assertTrue(lp.read()[self.key]["family_released"])
 
+    def held(self, phase, **extra):
+        record = dict(lp.read()[self.key], status="family", retry_at=0,
+                      family={"phase": phase, "result": {"ready": True, "stage": "ok"}, "source": "media.mkv"})
+        record.update(extra)
+        lp.save_record(self.key, record)
+        return record
+
+    def test_failed_render_goes_back_to_the_review_with_the_reason(self):
+        def failing(*a, **k):
+            (self.folder / "family-result.json").write_text('{"ok": false, "error": "RuntimeError: no clean keyframe"}', encoding="utf-8")
+            return types.SimpleNamespace(returncode=1)
+        (self.folder / "review.json").write_text('{"scenes": [], "added": [{"from": 1, "to": 2}]}', encoding="utf-8")
+        with patch.object(self, "fake_worker", side_effect=failing), \
+                patch.object(lp.subprocess, "Popen", side_effect=self.fake_popen):
+            lp.family_step(self.key, self.held("render"))
+        record = lp.read()[self.key]
+        self.assertEqual((record["family"]["phase"], record["retry_at"]), ("review", None))   # not retried forever
+        self.assertIn("no clean keyframe", lp.family_review(self.key)["error"])
+        with patch.object(lp, "_duration", return_value=100.0):
+            with self.assertRaises(s.UserError):
+                lp.family_add(self.key, 95, 120)                                  # past the end: never renderable
+            lp.family_add(self.key, 90, 99)
+
+    def test_published_family_title_is_done_after_a_crash(self):
+        self.dest.write_bytes(b"edited film")
+        lp.save_record(self.key, dict(self.held("release"), published_signature=lp.signature(self.dest)))
+        with patch.object(lp.subprocess, "Popen") as popen:
+            lp.process_record(self.key, lp.read()[self.key])
+        popen.assert_not_called()
+        self.assertEqual(lp.read()[self.key]["status"], "done")              # not "Destination already exists" forever
+
+    def test_family_work_runs_on_its_own_thread_and_never_twice(self):
+        self.held("scan")
+        seen = []
+        with patch.object(lp, "process_record", side_effect=lambda k, r: seen.append(lp._processor.locked())):
+            lp.poll({})
+            for t in [t for t in __import__("threading").enumerate() if t.name == "family"]:
+                t.join(5)
+        self.assertEqual(seen, [False])                                       # the subtitle queue was never blocked
+        with patch.object(lp, "_family_worker_alive", return_value=True), patch.object(lp.subprocess, "Popen") as popen:
+            lp.family_step(self.key, lp.read()[self.key])                     # a worker survived a watcher restart
+        popen.assert_not_called()
+
+    def test_check_now_and_discard_work_for_a_held_title(self):
+        self.held("render", retry_at=time.time() + 3600)
+        lp.retry(self.key)
+        self.assertEqual(lp.read()[self.key]["retry_at"], 0)
+        lp.cancel(self.key)
+        self.assertEqual(lp.read()[self.key]["status"], "cancelled")
+        self.assertFalse(self.folder.exists())                                # its space is freed
+
     def test_nothing_to_blur_releases_the_film_unchanged(self):
         published = []
-        with patch.object(lp.subprocess, "run", side_effect=self.fake_worker), \
+        with patch.object(lp.subprocess, "Popen", side_effect=self.fake_popen), \
                 patch.object(lp, "publish", side_effect=lambda k, r, f: published.append((f / "media.mkv").read_bytes()) or r.update(status="done")):
             record = dict(lp.read()[self.key], status="family",
                           family={"phase": "scan", "result": {"ready": True, "stage": "ok"}, "source": "media.mkv"})
@@ -192,6 +264,21 @@ class Views(unittest.TestCase):
         self.assertEqual([x.shape[:2] for x in family.views(dark)[1:]], [(360, 360)] * 4)
 
 
+class DolbyVision(unittest.TestCase):
+    def test_only_profile_8_is_edited_and_never_with_its_layer(self):
+        with patch.object(family, "dovi_profile", return_value=None):
+            self.assertEqual(family.without_dolby_vision("film.mkv", "work"), "film.mkv")   # plain HDR10/SDR untouched
+        with patch.object(family, "dovi_profile", return_value=5):
+            with self.assertRaises(RuntimeError):
+                family.without_dolby_vision("film.mkv", "work")                             # no HDR10 base: refused
+        calls = []
+        with patch.object(family, "dovi_profile", side_effect=[8, None]), \
+                patch.object(family.subprocess, "run", side_effect=lambda cmd, **k: calls.append(cmd)):
+            plain = family.without_dolby_vision("film.mkv", "work")
+        self.assertIn("dovi_rpu=strip=1", calls[0])
+        self.assertEqual(Path(plain).name, "no-dolby-vision.mkv")
+
+
 class Count(unittest.TestCase):
     def test_dolby_vision_trailing_field(self):
         for out, n in (("162072,\n", 162072), ("288\n", 288), ("", 0)):
@@ -208,6 +295,8 @@ class RealRender(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=12",
                         "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-c:v", "libx264", "-g", "24", "-bf", "0",
                         "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(src)], check=True, capture_output=True)
+        (d / "work").mkdir()
+        (d / "work" / "cut-099.mkv").write_bytes(b"left by a crashed attempt")   # must not break the cut count
         out = family.render(src, [(5.0, 6.0)], d / "work")
         self.assertEqual(family._count(out), family._count(src))
         def inside(x, y):                                                        # x appears unchanged, in order, in y
