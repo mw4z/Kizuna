@@ -483,6 +483,23 @@ class Linking(ShowsSandbox):
         self.assertEqual(linked["dkb"], {"release": "Kaiju Squad S2", "season": 2, "latest": 6})
         self.assertEqual(linked["stremio"]["offset"], 6 - 66)                     # library ep = Stremio ep - 60
 
+    def test_unaired_arc_joins_its_series_as_the_next_season(self):
+        # MASHLE 2026-12-01: "MASHLE: Sanma ... -hen" (2027) <- "MASHLE: Kami ... -hen" <- "Mashle"; it got its own
+        # "(2027)" folder, a "MASHLE: ..." release name the form then refused, and 29 s of lookups
+        s3 = dict(self.media(333, "Kaiju: Final Arc", "Kaiju: The Final Arc", 2027, prequel=222), status="NOT_YET_RELEASED")
+        s2 = self.media(222, "Kaiju: Second Arc", "Kaiju Season 2", 2025, prequel=111)
+        s1 = self.media(111, "Kaiju", "Kaiju", 2024)
+        answers = {333: s3, 222: s2, 111: s1}
+        with mock.patch.object(shows, "anilist", side_effect=lambda q, v: {"Media": answers[v["id"]]}), \
+                mock.patch.object(dkb, "search_titles", return_value=["[DKB] Kaiju - S01E12 [1080p]"]), \
+                mock.patch.object(shows, "stremio_lookup", return_value={"id": "tt8", "type": "series", "name": "Kaiju",
+                                                                         "season": 2, "latest": 12}):
+            linked = shows.link(333)
+        self.assertEqual((linked["folder"], linked["season"]), ("Kaiju (2024)", 3))   # the series' folder, the next season
+        self.assertEqual(shows.release_name("MASHLE: Sanma Taisou"), "MASHLE Sanma Taisou")   # as in episode file names
+        self.assertEqual(shows.validate({"release": "MASHLE: Sanma", "folder": "Mashle (2023)", "season": "3"})["release"],
+                         "MASHLE Sanma")
+
     def test_link_without_dkb_uses_stremio_numbering(self):
         s1 = self.media(111, "Moon Hunters", None, 2026, nxt=3)
         with mock.patch.object(shows, "anilist", return_value={"Media": s1}), \
@@ -496,6 +513,10 @@ class Linking(ShowsSandbox):
     def test_prequels_from_other_series_are_not_followed(self):
         self.assertTrue(shows.same_series("Kusuriya no Hitorigoto 3rd Season", "Kusuriya no Hitorigoto"))
         self.assertFalse(shows.same_series("ONE PIECE", "MONSTERS: Ippaku Sanjou Hiryuu Jigoku"))
+        self.assertTrue(shows.same_series("MASHLE: Sanma Taisou Shinkakusha Saishuu Shiken-hen",   # an arc after season 2
+                                          "MASHLE: Kami Shinkakusha Kouho Senbatsu Shiken-hen"))
+        self.assertTrue(shows.same_series("MASHLE: Kami Shinkakusha Kouho Senbatsu Shiken-hen", "Mashle"))   # season 1
+        self.assertFalse(shows.same_series("Mashle: Sanma", "Monster"))
         current = self.media(21, "ONE PIECE", "ONE PIECE", 1999, nxt=1181)
         current["relations"]["edges"] = [{"relationType": "PREQUEL",
                                           "node": {"id": 99, "format": "ONA", "title": {"romaji": "MONSTERS"}}}]

@@ -13,6 +13,7 @@ shows.json (git-ignored, the user's own list):
                                  "offset": <library episode - Stremio episode>, "on": true|false},
               "from": <first library episode to fetch, or absent: from the next new one>}]}
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -322,6 +323,11 @@ def same_series(a, b):
     """'Kusuriya no Hitorigoto 3rd Season' and 'Kusuriya no Hitorigoto' are one series; 'ONE PIECE' and its
     'MONSTERS' one-shot (listed by AniList as a prequel) are not."""
     words = lambda t: re.findall(r"[a-z0-9]+", str(t or "").casefold())      # noqa: E731
+    # "MASHLE: Sanma Taisou ... -hen" and "MASHLE: Kami ... -hen": arcs named after the series and a colon
+    head = lambda t: words(str(t).split(":", 1)[0]) if ":" in str(t or "") else None   # noqa: E731
+    ha, hb = head(a), head(b)
+    if (ha or hb) and (ha or words(a)) == (hb or words(b)):   # ... and the first season, plain "Mashle"
+        return True
     a, b = words(a), words(b)
     return bool(a and b) and a[:2] == b[:2]
 
@@ -363,10 +369,17 @@ def series_root(anilist_id):
 def dkb_lookup(names):
     """Newest DKB 1080p weekly release whose title matches one of `names` -> {release, season, latest} or None."""
     import dkb
-    for name in [n for n in names if n][:4]:
+
+    def search(name):
         try:
-            titles = dkb.search_titles(name)
+            return dkb.search_titles(name)
         except Exception:
+            return None
+    names = [n for n in names if n][:4]
+    with ThreadPoolExecutor(max(1, len(names))) as pool:      # all names at once; the first name that matches wins
+        answers = list(pool.map(search, names))
+    for titles in answers:
+        if titles is None:
             continue
         found = {}
         for title in titles:
@@ -385,25 +398,31 @@ def stremio_lookup(names, year):
     """The show in the user's Stremio catalogs -> {id, type, name, season, latest} for its newest aired season."""
     import stremio as s
     wanted = {n.casefold() for n in names if n}
-    for media_type in ("series", "anime"):
-        for name in [n for n in names if n][:3]:
-            try:
-                results = s.search(name, media_type)["results"]
-            except Exception:
-                continue
-            exact = [r for r in results if r["name"].casefold() in wanted]
-            pick = next((r for r in exact if str(year) in str(r.get("year", ""))), None) or (exact or [None])[0]
-            if not pick:
-                continue
-            details = s.details(pick["key"])
-            meta = s.item(pick["key"], "title")["meta"]
-            aired = released(meta)
-            regular = [e for e in aired if e["season"] > 0] or aired
-            if not regular:
-                return {"id": meta["id"], "type": media_type, "name": details["name"], "season": 1, "latest": 0}
-            last = max(regular, key=lambda e: (e["season"], e["episode"]))
-            return {"id": meta["id"], "type": media_type, "name": details["name"], "season": last["season"],
-                    "latest": last["episode"]}
+
+    def search(combo):
+        try:
+            return s.search(combo[1], combo[0])["results"]
+        except Exception:
+            return None
+    combos = [(t, n) for t in ("series", "anime") for n in list(dict.fromkeys(n for n in names if n))[:3]]
+    with ThreadPoolExecutor(max(1, len(combos))) as pool:     # 6 searches at once: ~4 s instead of ~26 s
+        answers = list(pool.map(search, combos))
+    for (media_type, name), results in zip(combos, answers):
+        if results is None:
+            continue
+        exact = [r for r in results if r["name"].casefold() in wanted]
+        pick = next((r for r in exact if str(year) in str(r.get("year", ""))), None) or (exact or [None])[0]
+        if not pick:
+            continue
+        details = s.details(pick["key"])
+        meta = s.item(pick["key"], "title")["meta"]
+        aired = released(meta)
+        regular = [e for e in aired if e["season"] > 0] or aired
+        if not regular:
+            return {"id": meta["id"], "type": media_type, "name": details["name"], "season": 1, "latest": 0}
+        last = max(regular, key=lambda e: (e["season"], e["episode"]))
+        return {"id": meta["id"], "type": media_type, "name": details["name"], "season": last["season"],
+                "latest": last["episode"]}
     return None
 
 
@@ -417,11 +436,15 @@ def link(anilist_id):
     names = [current["title"]["romaji"], current["title"].get("english"), first["title"]["romaji"],
              first["title"].get("english")] + list(current.get("synonyms") or [])[:2]
     names = list(dict.fromkeys(n for n in names if n))
-    dkb_found = dkb_lookup(names)
-    stremio_found = stremio_lookup([first["title"].get("english"), first["title"]["romaji"], root_title], year)
+    with ThreadPoolExecutor(2) as pool:                         # DKB and Stremio side by side
+        dkb_job = pool.submit(dkb_lookup, names)
+        stremio_job = pool.submit(stremio_lookup, [first["title"].get("english"), first["title"]["romaji"], root_title], year)
+        dkb_found, stremio_found = dkb_job.result(), stremio_job.result()
     nxt = (current.get("nextAiringEpisode") or {}).get("episode")
     aired = (nxt - 1) if nxt else current.get("episodes")
     season = dkb_found["season"] if dkb_found else stremio_found["season"] if stremio_found else number
+    if current.get("status") == "NOT_YET_RELEASED":
+        season = max(season, number)       # DKB/Stremio only know the earlier seasons of a show that hasn't aired yet
     if stremio_found:
         offset = 0
         if dkb_found and stremio_found["latest"]:
@@ -433,7 +456,7 @@ def link(anilist_id):
         stremio_found["offset"] = offset
     return {"anilist": current["id"], "title": current["title"].get("english") or current["title"]["romaji"],
             "folder": folder, "season": season, "aired": aired,
-            "release": dkb_found["release"] if dkb_found else current["title"]["romaji"],
+            "release": dkb_found["release"] if dkb_found else release_name(current["title"]["romaji"]),
             "dkb": dkb_found, "stremio": stremio_found,
             "policy": "official_ok", "exists": (Path(agent.LIBRARY) / folder).is_dir()}
 
@@ -453,10 +476,16 @@ def _flag(value):
     return str(value).lower() in ("1", "true", "yes", "on")
 
 
+def release_name(name):
+    """A release name as it can appear in a file name: no ':' '?' '/' ... (AniList's "MASHLE: Sanma ..." is
+    "MASHLE Sanma ..." in every episode file), spaces collapsed."""
+    return re.sub(r"\s+", " ", re.sub(r'[<>:"/\\|?*]', " ", str(name or ""))).strip()
+
+
 def validate(form, existing=None):
     import stremio as s
-    release = re.sub(r"\s+", " ", str(form.get("release", ""))).strip()
-    if not 2 <= len(release) <= 80 or re.search(r'[<>:"/\\|?*\x00-\x1f]', release):
+    release = release_name(form.get("release", ""))
+    if not 2 <= len(release) <= 80 or re.search(r"[\x00-\x1f]", release):
         raise ShowError("Enter the release name (as in the episode file names).")
     try:
         folder = s.clean_name(form.get("folder", ""))
