@@ -442,6 +442,8 @@ def make_handler(pending=None):
                     data = shows.remove(params.get("release", ""))
                 elif post and action == "shows-check":
                     data = shows.check_now()
+                elif post and action == "shows-pause":
+                    data = shows.set_paused(params.get("paused") is True)
                 elif not post and action == "news":
                     import news
                     kind = params.get("kind", "all")

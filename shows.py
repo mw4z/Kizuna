@@ -616,6 +616,43 @@ def busy(show):
                for r in records.values())
 
 
+PAUSE = Path(agent.HERE) / "weekly-paused.json"    # the Weekly page's "Pause downloads": no fetcher starts an episode
+
+
+def paused():
+    return PAUSE.exists()
+
+
+def set_paused(on):
+    """Pause or resume every weekly download (DKB and Stremio); pausing also stops the episode downloading now."""
+    if on:
+        agent.write_atomic(PAUSE, json.dumps({"since": time.time()}))
+        try:                                        # only a weekly fetch (into Weekly Anime), never your own download
+            import stremio
+            job = stremio.read_job()
+            weekly = {lib["name"] for lib in stremio.libraries()
+                      if os.path.normcase(os.path.abspath(lib["path"])) == os.path.normcase(os.path.abspath(agent.LIBRARY))}
+            if job.get("status") == "running" and job.get("library") in weekly:
+                stremio.cancel_download()
+        except Exception:
+            pass                                    # the pause itself stands; a running episode then just finishes
+        try:                                        # DKB has no cancel: stop its torrent (only Kizuna's work\dkb downloads)
+            import psutil
+            dkb_work = os.path.normcase(str(Path(agent.HERE) / "work" / "dkb"))
+            for p in psutil.process_iter(["cmdline"]):
+                args = p.info["cmdline"] or []
+                if any(str(a).endswith("torrent.py") for a in args) and any(os.path.normcase(str(a)).startswith(dkb_work) for a in args):
+                    p.kill()
+        except Exception:
+            pass
+        agent.log("Weekly: downloads paused from the Weekly page")
+    else:
+        PAUSE.unlink(missing_ok=True)
+        agent.log("Weekly: downloads resumed")
+        check_now()
+    return {"paused": paused()}
+
+
 def check_now():
     wake_dkb.set()
     wake_stremio.set()
@@ -737,6 +774,8 @@ def stremio_poll():
     if resets:
         write_state(state)
         ack_resets("stremio", resets)
+    if paused():
+        return state
     for show in load():
         st = show.get("stremio") or {}
         if not st.get("on"):
@@ -766,8 +805,12 @@ def stremio_poll():
                 continue
             if s._job_lock.locked() or b.active():
                 return state                       # the user is downloading something: next check
-            if not any(x["release"] == release for x in load()):
-                break                              # stopped following it during this check
+            if paused():
+                return state                       # "Pause downloads" on the Weekly page: not one more episode
+            now = next((x for x in load() if x["release"] == release), None)
+            if not now or not (now.get("stremio") or {}).get("on") or (now.get("stremio") or {}).get("season") != st.get("season"):
+                break                              # removed, Stremio switched off or its season changed during this check
+                # (YAIBA 2026-12-02: switching Stremio off didn't stop a pass already fetching episode after episode)
             if not claim(release, ep_tag, "stremio"):
                 continue                           # DKB is fetching it right now
             try:
@@ -847,4 +890,4 @@ def overview():
                         stremio_after=weekly["baseline"].get(_season_key(show)),
                         not_found=[k for k in mine("skipped") if weekly["skipped"][f"{show['release']}|{k}"] == "not found"],
                         retrying=mine("fails")))
-    return {"shows": out, "library": agent.LIBRARY}
+    return {"shows": out, "library": agent.LIBRARY, "paused": paused()}

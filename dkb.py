@@ -179,6 +179,8 @@ def poll(folder, ready, initialize_only=False):
                     state["done"][new + "|" + k.split("|", 1)[1]] = state["done"].pop(k)
         save(state)
         shows.ack_resets("dkb", resets)
+    if shows.paused():                                              # "Pause downloads" on the Weekly page
+        return state
     for show in names():
         try:
             releases = listing(show)
@@ -196,6 +198,8 @@ def poll(folder, ready, initialize_only=False):
                     continue
                 path = existing(folder, wanted)
                 followed = shows.match(show)
+                if shows.paused():
+                    return state
                 if not followed or not followed.get("dkb"):
                     break                                           # removed (or DKB turned off) during this check
                 if not path and followed and shows.have_episode(followed, wanted[1]):

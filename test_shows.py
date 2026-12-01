@@ -37,6 +37,7 @@ class ShowsSandbox(Sandbox):
         self.extra = [mock.patch.object(shows, "FILE", Path(self.tmp, "shows.json")),
                       mock.patch.object(shows, "STATE", Path(self.tmp, "weekly-state.json")),
                       mock.patch.object(shows, "RESETS", Path(self.tmp, "shows-pending.json")),
+                      mock.patch.object(shows, "PAUSE", Path(self.tmp, "weekly-paused.json")),
                       mock.patch.object(settings, "FILE", Path(self.tmp, "settings.json")),
                       mock.patch.object(lp, "FILE", Path(self.tmp, "queue.json")),
                       mock.patch.object(lp, "ROOT", Path(self.tmp, "q"))]
@@ -348,6 +349,31 @@ class StremioWeekly(ShowsSandbox):
         self.assertEqual(fetch.call_count, 1)                                     # 65 and 66 not started this check
         self.assertNotIn("Kaiju Squad|S02E05", state["skipped"])
         self.assertFalse(shows.busy(shows.load()[0]))                             # nothing claimed: Remove works now
+
+    def test_switching_stremio_off_stops_a_pass_in_progress(self):
+        self.poll([61, 62, 63])
+        def first_then_off(show, *a):
+            items = shows.load()
+            items[0]["stremio"]["on"] = False                                     # the user switches Stremio off
+            shows.save(items)
+            return {"status": "done", "stage": "ok"}
+        _, fetch = self.poll([61, 62, 63, 64, 65, 66], side_effect=first_then_off)
+        self.assertEqual(fetch.call_count, 1)                                     # 65 and 66 never started
+
+    def test_pause_downloads_stops_a_pass_and_blocks_new_ones_until_resumed(self):
+        self.poll([61, 62, 63])
+        def first_then_pause(show, *a):
+            with mock.patch("stremio.read_job", return_value={}):
+                shows.set_paused(True)                                            # the Weekly page's Pause button
+            return {"status": "done", "stage": "ok"}
+        _, fetch = self.poll([61, 62, 63, 64, 65, 66], side_effect=first_then_pause)
+        self.assertEqual(fetch.call_count, 1)
+        _, fetch = self.poll([61, 62, 63, 64, 65, 66])
+        self.assertEqual(fetch.call_count, 0)                                     # still paused: nothing starts
+        with mock.patch.object(shows, "check_now"):
+            shows.set_paused(False)
+        _, fetch = self.poll([61, 62, 63, 64, 65, 66])
+        self.assertEqual(fetch.call_count, 2)                                     # resumed: 65 and 66
 
     def test_stopping_a_season_queue_does_not_stop_weekly_fetches(self):
         b._cancel.set()
