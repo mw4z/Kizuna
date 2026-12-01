@@ -325,6 +325,7 @@ exact: {
   "A folder with the new name already exists in Weekly Anime.": "يوجد مجلد بالاسم الجديد في Weekly Anime.",
   "The show's folder is in use (a player or Jellyfin has a file open). Try again in a moment.": "مجلد العرض قيد الاستخدام (مشغل أو Jellyfin يفتح ملفًا). حاول بعد لحظات.",
   "An episode of this show is still being downloaded or prepared. Remove it once that has finished.": "ما زالت حلقة من هذا العرض قيد التنزيل أو التجهيز. احذفه بعد انتهائها.",
+  "An episode that was already downloading will finish; its folder stays in Weekly Anime.": "ستكتمل الحلقة التي بدأ تنزيلها؛ ويبقى مجلده في Weekly Anime.",
   "Choose at least one audio language for anime.": "اختر لغة صوت واحدة على الأقل للأنمي.", "Choose at least one audio language for movies & series.": "اختر لغة صوت واحدة على الأقل للأفلام والمسلسلات.",
   "Choose at least one resolution for anime.": "اختر دقة واحدة على الأقل للأنمي.", "Choose at least one resolution for movies & series.": "اختر دقة واحدة على الأقل للأفلام والمسلسلات.",
   "Unknown subtitle language.": "لغة ترجمة غير معروفة.", "Unknown language.": "لغة غير معروفة.", "Unknown clock format.": "تنسيق وقت غير معروف.",
@@ -409,7 +410,7 @@ exact: {
   "Not on DKB": "غير موجود على DKB", "Not found": "غير موجود", ". Stremio will be the source.": ". سيكون Stremio هو المصدر.",
   "in your Stremio add-ons.": "في إضافات Stremio.", "Not linked yet. Use “Find sources again” to look for it.": "لم يُربط بعد. استخدم «ابحث عن المصادر مجددًا».",
   "Turn on to fetch weekly 1080p releases from DKB.": "فعّله لجلب إصدارات DKB الأسبوعية بدقة 1080p.", "Finding sources…": "جارٍ البحث عن المصادر…",
-  "Sources updated. Save to keep them.": "حُدّثت المصادر. احفظ لتثبيتها.", "Enter the start episode.": "أدخل حلقة البداية.", "Saved.": "تم الحفظ.",
+  "Sources updated. Save to keep them.": "حُدّثت المصادر. احفظ لتثبيتها.", "Finding sources…": "جارٍ البحث عن المصادر…", "Enter the start episode.": "أدخل حلقة البداية.", "Saved.": "تم الحفظ.",
   "Checking DKB and Stremio now. New episodes appear on the Now page.": "جارٍ فحص DKB و Stremio الآن. تظهر الحلقات الجديدة في صفحة «الآن».",
   "Check numbering:": "تحقق من الترقيم:", "Linked": "مرتبط",
   // News

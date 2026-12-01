@@ -167,6 +167,44 @@ class AddEditRemove(ShowsSandbox):
         self.assertIn("left in place", shows.remove("Kaiju Squad")["note"])
         self.assertTrue(os.path.exists(ep))
 
+    def test_remove_works_while_an_episode_downloads_and_dkb_stops_there(self):
+        # Sakamoto Days 2026-12-01: DKB was working through 22 episodes; Remove was refused for every one of them
+        shows.add(self.form())
+        ep = self.episode("Kaiju Squad - S02E01.mkv", folder=os.path.join(self.lib, "Kaiju Squad (2024)", "Season 02"))
+        shows.claim("Kaiju Squad", "S02E02", "dkb")                            # an episode is downloading right now
+        try:
+            result = shows.remove("Kaiju Squad")
+        finally:
+            shows.release_claim("Kaiju Squad", "S02E02")
+        self.assertEqual(shows.load(), [])
+        self.assertIn("will finish", result["note"])
+        self.assertTrue(os.path.exists(ep))                                     # not moved while it may be written
+        titles = [(f"[DKB] Kaiju Squad - S02E0{n} [1080p][weekly]", "https://nyaa.si/download/1.torrent") for n in (3, 4)]
+        titles.append(("[DKB] Kaiju Squad - Special [1080p][weekly]", "https://nyaa.si/download/2.torrent"))   # unreadable
+        state_file = os.path.join(self.tmp, "dkb-state.json")
+        Path(state_file).write_text(json.dumps({"baseline": {"Kaiju Squad": "S02E02"}, "done": {}}), encoding="utf-8")
+        logged = []
+        with mock.patch.object(dkb, "STATE", state_file), mock.patch.object(dkb, "names", return_value=["Kaiju Squad"]), \
+                mock.patch.object(agent, "log", side_effect=logged.append), \
+                mock.patch.object(dkb, "listing", return_value=titles), mock.patch.object(dkb, "download") as download:
+            dkb.poll(self.inbox, lambda p: None)
+        download.assert_not_called()                                            # no longer followed: nothing fetched
+        self.assertFalse([line for line in logged if "check failed" in line], logged)   # and no crash on its titles
+
+    def test_an_unreadable_dkb_title_is_skipped_not_the_whole_show(self):
+        shows.add(self.form())
+        state_file = os.path.join(self.tmp, "dkb-state.json")
+        Path(state_file).write_text(json.dumps({"baseline": {"Kaiju Squad": "S02E02"}, "done": {}}), encoding="utf-8")
+        titles = [(f"[DKB] Kaiju Squad - S02E0{n} [1080p][weekly]", "https://nyaa.si/download/1.torrent") for n in (3, 4)]
+        titles.append(("[DKB] Kaiju Squad - Special [1080p][weekly]", "https://nyaa.si/download/2.torrent"))
+        logged = []
+        with mock.patch.object(dkb, "STATE", state_file), mock.patch.object(dkb, "names", return_value=["Kaiju Squad"]), \
+                mock.patch.object(agent, "log", side_effect=logged.append), mock.patch.object(dkb, "listing", return_value=titles), \
+                mock.patch.object(dkb, "download", side_effect=lambda t, u, f: os.path.join(self.tmp, "x.mkv")) as download:
+            dkb.poll(self.inbox, lambda p: None)
+        self.assertEqual([dkb.episode(c.args[0])[1] for c in download.call_args_list], ["S02E03", "S02E04"])
+        self.assertFalse([line for line in logged if "check failed" in line], logged)
+
 
 # ---------------------------------------------------------------- one episode, one source
 class OneSource(ShowsSandbox):
@@ -302,6 +340,14 @@ class StremioWeekly(ShowsSandbox):
         _, fetch = self.poll([61, 62, 63, 64])
         fetch.assert_not_called()
         self.assertFalse(shows.have_episode(shows.load()[0], "S02E04"))           # DKB is not blocked
+
+    def test_cancel_waits_for_the_next_check_and_lets_the_show_be_removed(self):
+        # Sakamoto Days 2026-12-01: each Cancel started the next episode at once, so Remove was refused for good
+        self.poll([61, 62, 63])
+        state, fetch = self.poll([61, 62, 63, 64, 65, 66], job={"status": "cancelled", "stage": "Download cancelled."})
+        self.assertEqual(fetch.call_count, 1)                                     # 65 and 66 not started this check
+        self.assertNotIn("Kaiju Squad|S02E05", state["skipped"])
+        self.assertFalse(shows.busy(shows.load()[0]))                             # nothing claimed: Remove works now
 
     def test_stopping_a_season_queue_does_not_stop_weekly_fetches(self):
         b._cancel.set()
@@ -483,6 +529,23 @@ class Linking(ShowsSandbox):
         self.assertEqual(linked["dkb"], {"release": "Kaiju Squad S2", "season": 2, "latest": 6})
         self.assertEqual(linked["stremio"]["offset"], 6 - 66)                     # library ep = Stremio ep - 60
 
+    def test_unaired_arc_joins_its_series_as_the_next_season(self):
+        # MASHLE 2026-12-01: "MASHLE: Sanma ... -hen" (2027) <- "MASHLE: Kami ... -hen" <- "Mashle"; it got its own
+        # "(2027)" folder, a "MASHLE: ..." release name the form then refused, and 29 s of lookups
+        s3 = dict(self.media(333, "Kaiju: Final Arc", "Kaiju: The Final Arc", 2027, prequel=222), status="NOT_YET_RELEASED")
+        s2 = self.media(222, "Kaiju: Second Arc", "Kaiju Season 2", 2025, prequel=111)
+        s1 = self.media(111, "Kaiju", "Kaiju", 2024)
+        answers = {333: s3, 222: s2, 111: s1}
+        with mock.patch.object(shows, "anilist", side_effect=lambda q, v: {"Media": answers[v["id"]]}), \
+                mock.patch.object(dkb, "search_titles", return_value=["[DKB] Kaiju - S01E12 [1080p]"]), \
+                mock.patch.object(shows, "stremio_lookup", return_value={"id": "tt8", "type": "series", "name": "Kaiju",
+                                                                         "season": 2, "latest": 12}):
+            linked = shows.link(333)
+        self.assertEqual((linked["folder"], linked["season"]), ("Kaiju (2024)", 3))   # the series' folder, the next season
+        self.assertEqual(shows.release_name("MASHLE: Sanma Taisou"), "MASHLE Sanma Taisou")   # as in episode file names
+        self.assertEqual(shows.validate({"release": "MASHLE: Sanma", "folder": "Mashle (2023)", "season": "3"})["release"],
+                         "MASHLE Sanma")
+
     def test_link_without_dkb_uses_stremio_numbering(self):
         s1 = self.media(111, "Moon Hunters", None, 2026, nxt=3)
         with mock.patch.object(shows, "anilist", return_value={"Media": s1}), \
@@ -496,6 +559,10 @@ class Linking(ShowsSandbox):
     def test_prequels_from_other_series_are_not_followed(self):
         self.assertTrue(shows.same_series("Kusuriya no Hitorigoto 3rd Season", "Kusuriya no Hitorigoto"))
         self.assertFalse(shows.same_series("ONE PIECE", "MONSTERS: Ippaku Sanjou Hiryuu Jigoku"))
+        self.assertTrue(shows.same_series("MASHLE: Sanma Taisou Shinkakusha Saishuu Shiken-hen",   # an arc after season 2
+                                          "MASHLE: Kami Shinkakusha Kouho Senbatsu Shiken-hen"))
+        self.assertTrue(shows.same_series("MASHLE: Kami Shinkakusha Kouho Senbatsu Shiken-hen", "Mashle"))   # season 1
+        self.assertFalse(shows.same_series("Mashle: Sanma", "Monster"))
         current = self.media(21, "ONE PIECE", "ONE PIECE", 1999, nxt=1181)
         current["relations"]["edges"] = [{"relationType": "PREQUEL",
                                           "node": {"id": 99, "format": "ONA", "title": {"romaji": "MONSTERS"}}}]
