@@ -347,6 +347,9 @@ def released(meta, season=None, now=None):
     return sorted({(e["season"], e["episode"]): e for e in out}.values(), key=lambda e: (e["season"], e["episode"]))
 
 
+CONTINUES = re.compile(r"\b(?:part|cour)\s*(?:[2-9]|ii)\b|\b(?:2nd|second)\s+(?:part|cour)\b", re.I)
+
+
 def series_root(anilist_id):
     """(first-season media, season number of this entry): follows PREQUEL links back to season 1."""
     q = ("query($id:Int){Media(id:$id){" + FIELDS + " relations{edges{relationType node{id format title{romaji}}}}}}")
@@ -362,7 +365,10 @@ def series_root(anilist_id):
             break
         first = anilist(q, {"id": prequel})["Media"]
         chain.append(first)
-    return current, first, len(chain) + 1
+    # every entry after the first season is a new season, except the second half of one ("SAKAMOTO DAYS Part 2"
+    # is still season 1, so "SAKAMOTO DAYS 2nd Season" is season 2, not 3)
+    later = ([current] + chain[:-1]) if chain else []
+    return current, first, 1 + sum(1 for m in later if not CONTINUES.search(m["title"]["romaji"]))
 
 
 # ---------------------------------------------------------------- linking a show to DKB and Stremio
