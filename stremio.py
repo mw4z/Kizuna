@@ -188,7 +188,10 @@ def parallel(tasks, timeout=8):
     for future in done:
         try:
             value = future.result()
-            if isinstance(value, dict) and getattr(future, "provider_name", None):
+            if not isinstance(value, dict):          # an add-on answering null/[]: that add-on failed, not the search
+                failures += 1
+                continue
+            if getattr(future, "provider_name", None):
                 value = dict(value, _provider=future.provider_name, _catalog_search=future.catalog_search,
                              _media_type=future.media_type)
             results.append(value)
@@ -256,7 +259,7 @@ def search(query, media_type):
     results, failures = parallel(tasks)
     found = {}
     for result in results:
-        for meta in result.get("metas", []):
+        for meta in result.get("metas") or []:
             if result.get("_catalog_search") is False:
                 text = str(meta.get("name", "")).casefold()
                 if not all(word in text for word in query.casefold().split()):
@@ -321,7 +324,7 @@ def details(key):
                            if selected["type"] != "movie" and supports(a, "meta", selected["type"], meta["id"])])
     richer = [r["meta"] for r in results if isinstance(r.get("meta"), dict) and r["meta"].get("name")]
     if richer:
-        meta = max(richer, key=lambda m: len(m.get("videos", [])))
+        meta = max(richer, key=lambda m: len(m.get("videos") or []))
     if selected["type"] != "movie" and not meta.get("videos") and str(meta.get("id", "")).startswith("kitsu:"):
         # anime catalogs give Kitsu ids that Cinemeta and most add-ons can't open: the public Anime Kitsu
         # catalog has their episodes (and art)
@@ -333,7 +336,7 @@ def details(key):
             pass
     selected["meta"] = meta
     videos = []
-    for v in meta.get("videos", []):
+    for v in meta.get("videos") or []:
         if not v.get("id") or v.get("season") is None or v.get("episode") is None:
             continue
         video = {"kind": "video", "type": selected["type"], "id": v["id"], "meta": meta,
@@ -552,8 +555,8 @@ def streams(key):
     out, seen, providers = [], set(), []
     for result in results:
         provider = result.get("_provider", "Add-on")
-        providers.append({"name": provider, "count": len(result.get("streams", []))})
-        for stream in result.get("streams", []):
+        providers.append({"name": provider, "count": len(result.get("streams") or [])})
+        for stream in result.get("streams") or []:
             identity = (stream.get("url"), stream.get("infoHash"), stream.get("fileIdx"))
             if identity in seen or not (stream.get("url") or stream.get("infoHash")):
                 continue
@@ -593,7 +596,7 @@ def probe(source):
     if result.returncode:
         raise UserError("This source could not be inspected. It may be offline; try another release.")
     data = json.loads(result.stdout)
-    if not any(s.get("codec_type") == "video" for s in data.get("streams", [])):
+    if not any(s.get("codec_type") == "video" for s in data.get("streams") or []):
         raise UserError("This source did not return a video.")
     validate_media(source, data)
     return data
@@ -697,34 +700,56 @@ def clean_name(text):
     return name
 
 
-_ORIGINAL = {}
+_ORIGINAL = {}          # IMDb id -> (when, Cinemeta meta or None); a failure is remembered 10 min, so polls never stall
 TRANSLATED = re.compile("[\u0600-\u06FF]")
+YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def cinemeta(video):
+    """Cinemeta's meta for the title's IMDb id ({} without an id or while Cinemeta is unreachable)."""
+    meta = video["meta"]
+    imdb = next((str(x).split(":")[0] for x in (meta.get("id", ""), video.get("id", "")) if str(x).startswith("tt")), "")
+    if not imdb:
+        return {}
+    hit = _ORIGINAL.get(imdb)
+    if hit and (hit[1] is not None or time.time() - hit[0] < 600):
+        return hit[1] or {}
+    kind = "movie" if video.get("type") == "movie" else "series"
+    try:
+        found = get_json(f"https://v3-cinemeta.strem.io/meta/{kind}/{imdb}.json", timeout=15).get("meta") or {}
+    except Exception:
+        found = None
+    _ORIGINAL[imdb] = (time.time(), found)
+    return found or {}
 
 
 def original_name(video):
     """The show's original title for folders: catalogs such as an Arabic add-on give translated names (Bleach ->
     "المطهر"), which would split a show already in the library into a second folder. Cinemeta (by IMDb id) has
     the original; without an IMDb id, or offline, the catalog's name is kept."""
-    meta = video["meta"]
-    name = str(meta.get("name", ""))
+    name = str(video["meta"].get("name", ""))
     if not TRANSLATED.search(name):
         return name
-    imdb = next((str(x).split(":")[0] for x in (meta.get("id", ""), video.get("id", "")) if str(x).startswith("tt")), "")
-    if imdb and imdb not in _ORIGINAL:
-        kind = "movie" if video.get("type") == "movie" else "series"
-        try:
-            found = (get_json(f"https://v3-cinemeta.strem.io/meta/{kind}/{imdb}.json", timeout=15).get("meta") or {}).get("name")
-            if found and not TRANSLATED.search(found):
-                _ORIGINAL[imdb] = found
-        except Exception:
-            pass
-    return _ORIGINAL.get(imdb) or name
+    found = str(cinemeta(video).get("name") or "")
+    return found if found and not TRANSLATED.search(found) else name
+
+
+def year_of(video):
+    """The title's year for its folder: the catalog's releaseInfo or year, else Cinemeta's (a movie opened from a card
+    often has neither; "Baby Driver" without a year was never matched by Jellyfin, 2026-11-29)."""
+    meta = video["meta"]
+    for value in (meta.get("releaseInfo"), meta.get("year")):
+        found = YEAR.search(str(value or ""))
+        if found:
+            return found.group()
+    c = cinemeta(video)
+    found = YEAR.search(str(c.get("releaseInfo") or c.get("year") or ""))
+    return found.group() if found else ""
 
 
 def target(video, library):
-    meta = video["meta"]
-    year = re.search(r"\b(19|20)\d{2}\b", str(meta.get("releaseInfo", "")))
-    name = clean_name(original_name(video) + (f" ({year.group()})" if year else ""))
+    year = year_of(video)
+    name = clean_name(original_name(video) + (f" ({year})" if year else ""))
     root = Path(library["path"]).resolve()
     if video["type"] == "movie":
         dest = root / name / (name + ".mkv")
@@ -918,8 +943,11 @@ def download(source, audio, subtitle, destination, job):
             raise SourceError(str(e)) from None
         external = source.get("external", {}).get(subtitle)
         if external:
-            cmd += ["-protocol_whitelist", egress.PROTOCOLS, "-rw_timeout", "30000000",
-                    "-i", safe_url(external["url"])]
+            try:                               # a dead subtitle host is this source's problem: try the next release
+                cmd += ["-protocol_whitelist", egress.PROTOCOLS, "-rw_timeout", "30000000",
+                        "-i", safe_url(external["url"])]
+            except UserError as e:
+                raise SourceError(str(e)) from None
         cmd += ["-map", "0:v:0"]
         if audio != "none":
             cmd += ["-map", f"0:{audio}"]
@@ -935,7 +963,7 @@ def download(source, audio, subtitle, destination, job):
         if subtitle != "none":
             st = next((t for t in source["probe"]["streams"] if str(t["index"]) == subtitle), {})
             if external or st.get("codec_name") in ("mov_text", "webvtt"):
-                cmd += ["-c:s", "srt"]
+                cmd += ["-c:s:0", "srt"]          # only the chosen track: a kept Arabic ASS fansub keeps its styling
             cmd += ["-disposition:s:0", "default"]
             if external and re.fullmatch(r"[a-z]{2,3}", external.get("lang", "")):
                 cmd += ["-metadata:s:s:0", f"language={external['lang']}"]
@@ -1016,7 +1044,7 @@ def download(source, audio, subtitle, destination, job):
             validate_media(source, data, temp.stat().st_size)
         except UserError as e:
             raise SourceError(str(e)) from None
-        kinds = [t.get("codec_type") for t in data.get("streams", [])]
+        kinds = [t.get("codec_type") for t in data.get("streams") or []]
         actual = float(data.get("format", {}).get("duration") or 0)
         # The selected subtitle is optional at acquisition time: the mandatory subtitle
         # processing pipeline can source and time a replacement after saving the media.

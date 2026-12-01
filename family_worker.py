@@ -13,6 +13,7 @@ import family
 if __name__ == "__main__":
     folder, phase, source = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
     agent.LOG = str(folder / "family.log")
+    (folder / "family-worker.pid").write_text(str(__import__("os").getpid()), encoding="ascii")   # a restarted watcher sees us
     result = {"ok": False}
     try:
         try:

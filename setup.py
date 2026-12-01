@@ -104,6 +104,13 @@ def make_folders():
     restart = "--child" in sys.argv and any(os.path.normcase(os.path.abspath(s[k])) != os.path.normcase(os.path.abspath(v))
                                             for k, v in using.items())
     if restart:
+        import library_processing
+        import stremio
+        import stremio_batch
+        if (stremio._job_lock.locked() or stremio_batch.active() or library_processing._processor.locked()
+                or library_processing._family_busy.locked()):        # a restart would cut a download or a job off
+            raise SetupError("The folders are ready, but Kizuna is downloading or preparing a file right now. "
+                             "Click Create folders again when it finishes to switch to them.")
         agent.log("setup: folders changed, restarting to use them")
         threading.Timer(1.5, os._exit, [0]).start()
     return {"made": made, "restarting": restart, **check()}

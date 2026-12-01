@@ -109,10 +109,11 @@ def small_lines(layout):
     for e in events:
         counts[e[1]] = counts.get(e[1], 0) + 1
     base = styles[max(counts, key=counts.get)][0]                          # the dialogue size: the most-used style's
-    out = {}
+    out, spoken = {}, set()
     for start, name, margins, text in events:
         size, an, ml, mr, mv = styles[name]
         if not base or size >= 0.8 * base:
+            spoken.add(start)
             continue
         ml, mr, mv = [float(o) if o.strip("0") else d for o, d in zip(margins, (ml, mr, mv))]
         p = re.search(r"\\pos\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)", text)
@@ -124,7 +125,8 @@ def small_lines(layout):
             x = ml if an in (1, 4, 7) else rx - mr if an in (3, 6, 9) else (ml + rx - mr) / 2
             y = ry - mv if an in (1, 2, 3) else ry / 2 if an in (4, 5, 6) else mv
         out.setdefault(start, (size / base, an, x / rx, y / ry))
-    return out
+    # matched by start time only: a sign that starts with a dialogue line would shrink and move that dialogue too
+    return {k: v for k, v in out.items() if k not in spoken}
 
 
 def convert(src, dst, title, offset=0.0, style=None, lang=None, layout=None):

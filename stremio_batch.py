@@ -84,7 +84,7 @@ def episode_list(meta, scope, season, now=None):
         raise s.UserError("Choose the selected season or whole show.")
     now = time.time() if now is None else now
     episodes = {}
-    for raw in meta.get("videos", []):
+    for raw in meta.get("videos") or []:
         try:
             sn, en = int(raw["season"]), int(raw["episode"])
             if sn < 0 or en < 0 or not raw.get("id") or (scope == "season" and sn != season):
@@ -103,7 +103,7 @@ def episode_list(meta, scope, season, now=None):
 
 
 def preferences(source, audio, subtitle):
-    streams = source.get("probe", {}).get("streams", [])
+    streams = source.get("probe", {}).get("streams") or []
     video = next((v for v in streams if v.get("codec_type") == "video"), None)
     if video is None:
         raise s.UserError("Check a release's tracks before downloading a season/show.")
@@ -151,6 +151,9 @@ def start(key, audio, subtitle, library_id, scope, selected_episodes="", family=
     if not episodes:
         raise s.UserError("No released episodes were returned for this season/show.")
     meta = {k: video["meta"].get(k) for k in ("id", "name", "releaseInfo", "runtime")}
+    # the folder name is settled once for the whole batch: a Cinemeta hiccup later must not split the season into
+    # "المطهر (2004)" and "Bleach (2004)", and status polls never wait on the network
+    meta["name"], meta["releaseInfo"] = s.original_name(video), s.year_of(video) or meta["releaseInfo"]
     data = {"name": meta["name"], "meta": meta, "type": video["type"], "scope": scope,
             "library": library["name"], "library_id": library_id, "preferences": profile, "family": bool(family),
             "episodes": episodes, "status": "running", "stage": "Finding matching releases", "created": time.time()}

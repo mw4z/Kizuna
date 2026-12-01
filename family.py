@@ -299,10 +299,41 @@ def plan(video, ranges):
     return spans
 
 
+def dovi_profile(video):
+    """Dolby Vision profile of the first video stream (5, 7, 8 ...), or None when it is not Dolby Vision."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream_side_data", "-of", "json",
+                        str(video)], capture_output=True, text=True, creationflags=agent.NO_CF)
+    for stream in json.loads(r.stdout or "{}").get("streams", []):
+        for side in stream.get("side_data_list", []):
+            if side.get("side_data_type") == "DOVI configuration record":
+                return int(side.get("dv_profile", 0))
+    return None
+
+
+def without_dolby_vision(video, work):
+    """Profile 8 keeps a full HDR10 picture under its Dolby Vision layer: a stream copy without that layer lets the
+    blurred spans (re-encoded as HDR10) match the rest of the film. Other profiles have no usable HDR10 base."""
+    profile = dovi_profile(video)
+    if profile is None:
+        return video
+    if profile != 8:
+        raise RuntimeError(f"Dolby Vision profile {profile} cannot be blurred without wrong colours. "
+                           "Keep the scenes or cancel this title.")
+    plain = Path(work) / "no-dolby-vision.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", "0", "-c", "copy", "-bsf:v", "dovi_rpu=strip=1",
+                    str(plain)], check=True, capture_output=True, creationflags=agent.NO_CF)
+    if dovi_profile(plain) is not None:
+        raise RuntimeError("Could not remove the Dolby Vision layer before blurring.")
+    return plain
+
+
 def render(video, ranges, work, progress=None):
     """Blur `ranges` in `video` -> path of the edited file in `work`; the source is only read."""
+    import shutil
     work = Path(work)
+    shutil.rmtree(work, ignore_errors=True)               # pieces left by a crashed attempt would break the cut count
     work.mkdir(parents=True, exist_ok=True)
+    video = without_dolby_vision(video, work)
     info = _video_info(video)
     num, den = (int(x) for x in info["r_frame_rate"].split("/"))
     fps = num / den

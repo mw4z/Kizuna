@@ -419,6 +419,36 @@ class OriginalTitles(unittest.TestCase):
             s.target(self.video("المطهر", vid="x:1:1"), lib)
         call.assert_not_called()                                              # no IMDb id: nothing to ask
 
+    def test_a_failed_lookup_is_not_retried_on_every_poll(self):
+        lib = {"path": tempfile.gettempdir()}
+        with patch.object(s, "get_json", side_effect=OSError("offline")) as call:
+            for _ in range(5):
+                s.target(self.video("المطهر"), lib)
+        self.assertEqual(call.call_count, 1)                                  # remembered for 10 minutes
+
+    def test_movie_without_a_catalog_year_gets_cinemetas(self):
+        lib = {"path": tempfile.gettempdir()}
+        movie = {"type": "movie", "id": "tt3890160", "meta": {"id": "tt3890160", "name": "Baby Driver", "releaseInfo": None}}
+        with patch.object(s, "get_json", return_value={"meta": {"name": "Baby Driver", "releaseInfo": "2017"}}):
+            self.assertEqual(s.target(movie, lib).parent.name, "Baby Driver (2017)")
+        movie["meta"]["year"] = 2017                                          # a catalog year needs no lookup
+        movie["id"] = movie["meta"]["id"] = "tt0000001"
+        with patch.object(s, "get_json") as call:
+            self.assertEqual(s.target(movie, lib).parent.name, "Baby Driver (2017)")
+        call.assert_not_called()
+
+
+class BrokenAddons(unittest.TestCase):
+    """One add-on answering null/[]/{"streams": null} must cost only that add-on, never the whole search."""
+    def test_non_dict_answers_count_as_that_addons_failure(self):
+        results, failures = s.parallel([(lambda: None, ()), (lambda: [], ()), (lambda: {"metas": []}, ())])
+        self.assertEqual((results, failures), ([{"metas": []}], 2))
+
+    def test_null_lists_inside_an_answer_are_empty(self):
+        meta = {"name": "X", "videos": None}
+        self.assertEqual([v for v in meta.get("videos") or []], [])
+        self.assertNotIn('.get("streams", [])', open(s.__file__, encoding="utf-8").read())
+
 
 class KitsuEpisodes(unittest.TestCase):
     """Anime catalogs hand out kitsu: ids that the installed add-ons can't open: the episodes then come from

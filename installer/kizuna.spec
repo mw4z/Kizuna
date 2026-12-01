@@ -18,7 +18,8 @@ modules = [os.path.splitext(os.path.basename(p))[0] for p in scripts if os.path.
 
 a = Analysis([os.path.join(ROOT, "kizuna_app.py")], pathex=[ROOT], datas=data,
              hiddenimports=modules + collect_submodules("winrt") + ["libtorrent", "cv2", "numpy", "psutil", "watchdog"],
-             excludes=["tkinter", "matplotlib", "PIL.ImageQt"])
+             excludes=["tkinter", "matplotlib", "PIL.ImageQt",
+                       "torch", "open_clip", "torchvision"])   # the optional Family audit: ~1 GB, hidden when absent
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Kizuna", icon=os.path.join(ROOT, "app.ico"),
           console=False, version=None)

@@ -300,7 +300,7 @@ def collect(pending=None, light=False):
                      "retry_at": entry.get("retry_at"), "key": entry["key"]})
             elif entry["status"] == "family":            # held for the family audit (never published before review)
                 family_items.append({"name": nice(entry["destination"]), "key": entry["key"], "stage": entry["stage"],
-                                     "phase": entry["family"]["phase"]})
+                                     "phase": entry["family"]["phase"], "retry_at": entry.get("retry_at")})
             elif entry["status"] == "running" and not job:
                 job = {"name": nice(entry["destination"]), "stage": entry["stage"], "pct": entry.get("pct", 0),
                        "stalled": now - entry["updated"] > 600, "age": now - entry["updated"]}

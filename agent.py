@@ -210,6 +210,13 @@ class _Shows(Mapping):
 SHOWS = _Shows()
 
 
+def show_folder(name):
+    """Jellyfin folder of the followed show `name` belongs to, by the Weekly-page matcher (case-insensitive, whole
+    words, longest release wins: "Kusuriya No Hitorigoto" -> The Apothecary Diaries, "Ranmaru Kids" -> none)."""
+    import shows
+    return (shows.match(name) or {}).get("folder")
+
+
 JELLYFIN_DB = r"C:\ProgramData\Jellyfin\Server\data\jellyfin.db"
 
 
@@ -239,7 +246,7 @@ def library_target(fn):
     name, ep = parse_name(fn)
     if not name:
         return None
-    show = next((v for k, v in SHOWS.items() if name.startswith(k)), re.sub(r'[<>:"/\\|?*]', "", name))
+    show = show_folder(name) or re.sub(r'[<>:"/\\|?*]', "", name)
     return os.path.join(LIBRARY, show, f"Season {int(ep[1:ep.index('E')]):02d}", fn)
 
 
@@ -331,7 +338,7 @@ def addon_subtitle(fn, video, out):
     name, ep = parse_name(fn)
     if not name:
         return False
-    folder = next((v for k, v in SHOWS.items() if name.startswith(k)), name)   # clean English title for Stremio
+    folder = show_folder(name) or name                    # clean English title for Stremio
     title = re.sub(r"\s*\(\d{4}\)$", "", folder)
     season, episode = map(int, re.findall(r"\d+", ep))
     try:

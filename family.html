@@ -28,6 +28,8 @@
 <div class="f-head"><div><h1 class="k-title">Family review</h1><p class="k-lede" id="name"></p></div><a class="k-btn" href="/">← Back to Now</a></div>
 <div class="f-stage"><span class="k-state live" data-state="processing" id="stageDot">Working</span><span id="stage"></span></div>
 <p class="err" id="error" role="alert" hidden></p>
+<p class="err" id="failed" hidden></p>
+<div class="actions"><button type="button" class="k-btn k-btn-ghost" id="discard">Discard this title</button></div>
 
 <section id="review" hidden>
  <p class="note">Each scene below was found automatically and is shown from the cut before it to the cut after it, the part that would be blurred. Choose Blur or Keep for every scene. Nothing is changed until you apply, and the film is not in Jellyfin until you approve the result.</p>
@@ -58,6 +60,7 @@ function error(m){$('error').hidden=!m;$('error').textContent=m||''}
 async function call(action,data){error('');try{state=await K.api(action,Object.assign({key},data||{}));render()}catch(e){error(e.message)}}
 function render(){
  const s=state;$('name').innerHTML=`<bdi>${esc(s.name)}</bdi>`;$('stage').textContent=s.stage;
+ $('failed').hidden=!(s.error&&s.phase==='review');$('failed').innerHTML=s.error?`<bdi dir="ltr">${esc(s.error)}</bdi>`:'';
  const busy=['scan','render','release'].includes(s.phase);$('stageDot').hidden=!busy;
  $('review').hidden=s.phase!=='review';$('proofSec').hidden=s.phase!=='proof';
  if(s.phase==='review'){
@@ -84,5 +87,8 @@ $('addBtn').onclick=()=>{const a=secs($('from').value),b=secs($('to').value);
 $('apply').onclick=()=>call('family-apply');
 $('approve').onclick=()=>call('family-approve');
 $('back').onclick=()=>call('family-back');
+$('discard').onclick=async()=>{const b=$('discard');                   // a title you don't want: frees its space and the title
+ if(!b.dataset.armed){b.dataset.armed='1';b.textContent=K.t('Click again to discard');return}
+ try{await K.api('queue-cancel',{key});location.href='/'}catch(e){error(e.message);delete b.dataset.armed;b.textContent=K.t('Discard this title')}};
 load();
 </script></body></html>

@@ -46,7 +46,7 @@ without you lifting a finger.
 - About 1 GB free for the apps, plus room for your library
 - A Stremio account (free) with your add-ons, and Jellyfin (the installer can set it up)
 - *Optional, for the Family audit:* the `torch` and `open_clip_torch` packages from
-  [`requirements.txt`](requirements.txt) (an NVIDIA GPU makes the scan fast; a CPU works but is much slower). Without
+  [`requirements-family.txt`](requirements-family.txt) (an NVIDIA GPU makes the scan fast; a CPU works but is much slower). Without
   them the Family audit box is simply hidden.
 
 ### With the installer (recommended)
@@ -65,6 +65,7 @@ Windows SmartScreen may warn about a new, unsigned app: choose *More info → Ru
 git clone https://github.com/mw4z/Kizuna.git
 cd Kizuna
 py -3.13 -m pip install -r requirements.txt
+py -3.13 -m pip install -r requirements-family.txt      # optional: the Family audit (large; NVIDIA GPU recommended)
 winget install Gyan.FFmpeg MoritzBunkus.MKVToolNix     # tools Kizuna runs
 pythonw watcher.py                                      # starts Kizuna; then open http://localhost:8097
 powershell -File make_shortcuts.ps1                     # optional: Start menu and Desktop shortcuts
@@ -172,7 +173,7 @@ node test_picker.cjs
 node test_i18n.cjs        # every page string and message has an Arabic translation
 ```
 
-**347 tests**, all in temporary folders: real ffmpeg, ffprobe and MKVToolNix runs on tiny generated videos (in Arabic
+**364 tests**, all in temporary folders: real ffmpeg, ffprobe and MKVToolNix runs on tiny generated videos (in Arabic
 and English), a real blur render checked frame by frame, Windows file locks, simulated crashes and restarts, the network proxy's rules, and the language checks
 for every supported language. They never touch real media. [`AGENTS.md`](AGENTS.md) has the rules for developing on
 a live system.

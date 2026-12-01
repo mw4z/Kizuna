@@ -109,7 +109,7 @@ def episode_ids(meta_id, season, episode):
     import stremio as s
     try:
         meta = s.get_json(f"https://v3-cinemeta.strem.io/meta/series/{meta_id}.json", timeout=20)["meta"]
-        eps = sorted((v["season"], v["episode"]) for v in meta.get("videos", []) if v.get("season", 0) > 0)
+        eps = sorted((v["season"], v["episode"]) for v in meta.get("videos") or [] if v.get("season", 0) > 0)
         absolute = eps.index((season, episode)) + 1
         if (season, episode) != (1, absolute):
             ids.append(f"{meta_id}:1:{absolute}")

@@ -61,6 +61,18 @@ class Setup(unittest.TestCase):
         self.assertEqual(len(made), 3)
         self.assertTrue(all(Path(p).is_dir() for p in made))
 
+    def test_new_folders_never_restart_kizuna_in_the_middle_of_a_download(self):
+        import stremio
+        stremio._job_lock.acquire()
+        try:
+            with mock.patch.object(setup, "check", return_value={}), mock.patch("sys.argv", ["watcher.py", "--child"]), \
+                    mock.patch("threading.Timer") as timer:
+                with self.assertRaises(setup.SetupError):
+                    setup.make_folders()
+            timer.assert_not_called()                                   # no os._exit scheduled
+        finally:
+            stremio._job_lock.release()
+
     def test_only_known_apps_install_in_a_visible_window(self):
         with self.assertRaises(setup.SetupError):
             setup.install("calc")

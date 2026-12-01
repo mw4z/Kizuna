@@ -68,6 +68,7 @@ def match(name):
     """The followed show a release/file name belongs to (longest release prefix wins), or None."""
     if not name:
         return None
+    name = re.sub(r"^(?:\[[^\]]*\]\s*)+", "", name)        # "[SubsPlease] Detective Conan - 1221": the group tag is not the show
     hits = [s for s in load() if re.match(re.escape(s["release"]) + r"(?:$|[ :._-])", name, re.I)]
     return max(hits, key=lambda s: len(s["release"]), default=None)
 
@@ -329,7 +330,7 @@ def released(meta, season=None, now=None):
     """Episodes with a release date in the past (catalogs list future episodes, some without dates)."""
     now = time.time() if now is None else now
     out = []
-    for v in meta.get("videos", []):
+    for v in meta.get("videos") or []:
         try:
             sn, en = int(v["season"]), int(v["episode"])
             when = datetime.fromisoformat(str(v["released"]).replace("Z", "+00:00"))
@@ -626,7 +627,7 @@ def catalog_meta(st):
     metas = [r["meta"] for r in results if isinstance(r.get("meta"), dict) and r["meta"].get("videos")]
     if not metas:
         raise RuntimeError("no episode list from the add-ons")
-    return max(metas, key=lambda m: len(m.get("videos", [])))
+    return max(metas, key=lambda m: len(m.get("videos") or []))
 
 
 def aired(show):
