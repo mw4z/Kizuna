@@ -749,6 +749,22 @@ def fetch(show, ep_tag, number, episode, meta):
     return {"status": "unavailable", "stage": "No source in your preferred languages and resolutions yet"}
 
 
+def filler_labels(show, videos):
+    """{Stremio video id: label} from AnimeFillerList; {} when the guide is unknown or unreachable (never blocks)."""
+    try:
+        import fillers
+        import stremio as s
+        dates = {}
+        if re.fullmatch(r"tt\d+", show["stremio"]["id"]):   # add-on episode lists often carry no air dates
+            canon = s.get_json(f"https://v3-cinemeta.strem.io/meta/series/{show['stremio']['id']}.json", timeout=12)
+            dates = {v["id"]: v.get("released", "") for v in (canon.get("meta") or {}).get("videos", []) if v.get("id")}
+        names = [re.sub(r"\s*\(\d{4}\)$", "", show["folder"]), show["release"]]
+        return fillers.labels_for(names, [dict(v, season=v.get("season") or 1,
+                                               released=v.get("released") or dates.get(v.get("id"), "")) for v in videos])
+    except Exception:
+        return {}
+
+
 def _season_key(show):
     return f"{show['release']}|S{int(show['season']):02d}"
 
@@ -795,6 +811,7 @@ def stremio_poll():
                 continue
             write_state(state)
             agent.log(f"Stremio weekly: following {show['folder']} {base_key.split('|')[1]} after episode {state['baseline'][base_key]}")
+        labels = None                              # filler guide, asked only when there is a new episode
         for ep_tag, number, episode, meta in sorted(episodes, key=lambda x: x[1]):
             key = f"{release}|{ep_tag}"
             if number <= state["baseline"][base_key] or key in state["done"] or key in state["skipped"]:
@@ -802,6 +819,13 @@ def stremio_poll():
             if have_episode(show, ep_tag):
                 state["done"][key] = "already here"
                 write_state(state)
+                continue
+            if labels is None:
+                labels = filler_labels(show, [e for _, _, e, _ in episodes])
+            if labels.get(str(episode.get("id"))) == "Filler":   # Detective Conan S34E36 2026-12-05 was fetched anyway
+                state["skipped"][key] = "filler"
+                write_state(state)
+                agent.log(f"Stremio weekly: skipped {show['folder']} {ep_tag}: filler (AnimeFillerList)")
                 continue
             if s._job_lock.locked() or b.active():
                 return state                       # the user is downloading something: next check

@@ -106,9 +106,9 @@ def classify(rows, videos):
     return {key: guides[day][0] for key, day in matches.items() if counts[day] == 1}
 
 
-def schedule_labels(names, schedule):
-    """Weekly episodes: {episode number: "Filler" | "Mixed canon/filler" | "Canon"} for one show, from AniList air
-    times ({episode: unix time}) matched to AnimeFillerList by unique air date (±1 day). Unknown shows -> {}."""
+def labels_for(names, videos):
+    """{video id: label} for one show's catalog videos (each with id, season, released), matched by unique air date.
+    Unknown or ambiguous shows -> {}."""
     wanted = set()
     for name in names:
         if name:
@@ -117,10 +117,16 @@ def schedule_labels(names, schedule):
     matches = {path for title, path in page("/shows").links if guide_names(title) & wanted}
     if len(matches) != 1:
         return {}
+    return classify(page(matches.pop()).rows, videos)
+
+
+def schedule_labels(names, schedule):
+    """Weekly episodes: {episode number: "Filler" | "Mixed canon/filler" | "Canon"} for one show, from AniList air
+    times ({episode: unix time}) matched to AnimeFillerList by unique air date (±1 day). Unknown shows -> {}."""
     from datetime import datetime, timezone
     videos = [{"id": str(ep), "season": 1, "released": datetime.fromtimestamp(at, timezone.utc).date().isoformat()}
               for ep, at in schedule.items()]
-    return {int(ep): label for ep, label in classify(page(matches.pop()).rows, videos).items()}
+    return {int(ep): label for ep, label in labels_for(names, videos).items()}
 
 
 def lookup(key):
