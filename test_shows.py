@@ -273,6 +273,29 @@ class StremioWeekly(ShowsSandbox):
     def setUp(self):
         super().setUp()
         self.follow(show(stremio={"id": "tt9", "type": "series", "season": 5, "offset": -60, "on": True}))
+        self.labels = {}                                                          # the filler guide, offline
+        self.real_filler_labels = shows.filler_labels
+        p = mock.patch.object(shows, "filler_labels", side_effect=lambda *a: self.labels)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_filler_is_skipped_and_never_fetched(self):
+        self.poll([61, 62, 63])
+        self.labels = {"tt9:5:64": "Filler", "tt9:5:65": "Mixed canon/filler"}
+        state, fetch = self.poll([61, 62, 63, 64, 65])
+        self.assertEqual([c.args[1] for c in fetch.call_args_list], ["S02E05"])  # mixed episodes still come
+        self.assertEqual(state["skipped"]["Kaiju Squad|S02E04"], "filler")
+        _, fetch = self.poll([61, 62, 63, 64, 65])
+        fetch.assert_not_called()
+
+    def test_filler_labels_match_catalog_episodes_by_cinemeta_air_date(self):
+        canon = {"meta": {"videos": [{"id": "tt9:5:64", "released": "2026-12-05T00:00:00.000Z"}]}}
+        guide = mock.Mock(rows=[["1218", "Ep", "Filler", "2026-12-05"]], links=[("Kaiju Squad", "/shows/kaiju-squad")])
+        import fillers
+        import stremio
+        with mock.patch.object(stremio, "get_json", return_value=canon), mock.patch.object(fillers, "page", return_value=guide):
+            labels = self.real_filler_labels(shows.load()[0], [{"id": "tt9:5:64", "season": 5, "episode": 64}])
+        self.assertEqual(labels, {"tt9:5:64": "Filler"})
 
     def aired(self, numbers):
         return [(shows.tag(2, n + -60), n - 60, {"id": f"tt9:5:{n}", "season": 5, "episode": n}, {"id": "tt9"})
