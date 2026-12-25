@@ -28,7 +28,7 @@ import agent
 FPS = 2                      # scan rate (the calibration rate)
 CROPS = 4                    # squares across the picture width scored besides CLIP's own centre view
 GAP = 4.0                    # supporting frames closer than this belong to one scene
-PAD = 0.25                   # extra seconds blurred on each side of a shot
+EDGE = 0.005                 # timestamps are rounded to 1 ms: start a hair before the cut, end a hair before the next one
 SHEET_FPS = 4
 SEED, SUPPORT, MIN_SUPPORT, ABS_MIN = 0.6, 0.35, 2, 0.22
 PROMPTS = {
@@ -76,7 +76,9 @@ def _frames(video, w=640, h=360):
     import numpy as np
     base = ["ffmpeg", "-v", "error"]
     tail = ["-i", str(video), "-map", "0:v:0", "-vf",
-            f"fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+            # round=up: frame i is the picture on screen at i/FPS. The default (near) gives one 0.25 s later, which put
+            # a scene's start before its own cut and blurred the whole shot before it (Hotel Mumbai 23:41, 2026-12-25)
+            f"fps={FPS}:round=up,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
             "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
     for hw in (["-hwaccel", "cuda"], []):
         p = subprocess.Popen(base + hw + tail, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=agent.NO_CF)
@@ -176,11 +178,11 @@ def cuts(video, a, b):
 
 
 def shot_range(video, a, b):
-    """Widen [a, b] to the shot boundaries around it (+PAD), searching 30 s each way."""
+    """Widen [a, b] to exactly the shots it touches: from the cut before a to the cut after b, searching 30 s each way."""
     c = cuts(video, a - 30, b + 30)
-    start = max([x for x in c if x <= a + 0.05], default=max(0.0, a - 2))
-    end = min([x for x in c if x >= b + 1 / FPS - 0.05], default=b + 2)
-    return round(max(0.0, start - PAD), 3), round(end + PAD, 3)
+    start = max([x for x in c if x <= a + EDGE], default=max(0.0, a - 2))
+    end = min([x for x in c if x > b + EDGE], default=b + 2)
+    return round(max(0.0, start - EDGE), 3), round(end - EDGE, 3)
 
 
 # ---------------------------------------------------------------- frame strips (review UI + final proof)
@@ -263,6 +265,16 @@ def _video_info(video):
     return json.loads(r.stdout)["streams"][0]
 
 
+def _start(video):
+    """The file's first timestamp. ffmpeg's -ss and the scan count from it; packet times and -copyts do not."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", str(video)],
+                       capture_output=True, text=True, creationflags=agent.NO_CF)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:                                   # "N/A"
+        return 0.0
+
+
 def _hdr_params(video):
     """x265 parameters that keep HDR10 (colour, mastering display, light level) as in the source."""
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_frames",
@@ -340,7 +352,8 @@ def render(video, ranges, work, progress=None):
     w, h = int(info["width"]), int(info["height"])
     hdr = info.get("color_transfer") == "smpte2084"
     ten = "10" in str(info.get("pix_fmt"))
-    spans = plan(video, ranges)
+    start = _start(video)
+    spans = plan(video, [(a + start, b + start) for a, b in ranges])      # from here on: the file's own timestamps
     ts = lambda s: f"{int(s // 3600):02d}:{int(s % 3600 // 60):02d}:{s % 60:06.3f}"  # noqa: E731
     codec_es = "hevc" if info["codec_name"] == "hevc" else "h264"
     # pieces in film order: ("keep", a, b) stream copy | ("mid", n) re-encoded span | ("restore", a, b): the stretch from a
@@ -400,7 +413,7 @@ def render(video, ranges, work, progress=None):
         else:
             codec = ["-c:v", "libx264", "-preset", "slow", "-crf", "14", "-pix_fmt", "yuv420p", "-bf", "0",
                      "-x264-params", "repeat-headers=1:aud=1", "-f", "h264"]
-        cmd = ["ffmpeg", "-v", "error", "-y", "-copyts", "-ss", f"{s['k1']}", "-i", str(video), "-frames:v", str(frames),
+        cmd = ["ffmpeg", "-v", "error", "-y", "-copyts", "-ss", f"{s['k1'] - start:.6f}", "-i", str(video), "-frames:v", str(frames),
                "-filter_complex", blur, "-map", "[v]"] + codec + [str(raw)]
         r = subprocess.run(cmd, capture_output=True, text=True, creationflags=agent.NO_CF)
         if r.returncode:
@@ -428,7 +441,7 @@ def render(video, ranges, work, progress=None):
     video_only.unlink(missing_ok=True)
     if r.returncode not in (0, 1):
         raise RuntimeError("adding audio and subtitles failed: " + r.stdout[-200:])
-    verify(video, out, spans)
+    verify(video, out, [dict(s, k1=s["k1"] - start, k2=s["k2"] - start) for s in spans])      # it seeks with -ss
     return out
 
 

@@ -47,9 +47,26 @@ class Detection(unittest.TestCase):
     def test_a_scene_is_widened_to_its_whole_shot(self):
         # The Town 49:4x: the kiss shot starts at the 49:42.44 cut although the first flagged frame is 49:46
         with patch.object(family, "cuts", return_value=[2961.9, 2977.0, 2982.438, 2992.865, 3000.9]):
-            self.assertEqual(family.shot_range("v", 2986.0, 2992.0), (2982.188, 2993.115))
+            self.assertEqual(family.shot_range("v", 2986.0, 2992.0), (2982.433, 2992.86))
         with patch.object(family, "cuts", return_value=[]):                    # no cut found: padded, never trimmed
-            self.assertEqual(family.shot_range("v", 100.0, 104.0), (97.75, 106.25))
+            self.assertEqual(family.shot_range("v", 100.0, 104.0), (97.995, 105.995))
+
+    def test_the_shots_before_and_after_are_never_blurred(self):
+        # Hotel Mumbai 2026-12-25: 8 s of hotel desk were blurred before the 23:48.72 cut, and a clean shot after 5:06.89
+        with patch.object(family, "cuts", return_value=[1421.17, 1428.72, 1437.64, 1439.23, 1443.11]):
+            self.assertEqual(family.shot_range("v", 1429.0, 1443.0), (1428.715, 1443.105))
+        with patch.object(family, "cuts", return_value=[300.3, 306.89, 307.89]):
+            self.assertEqual(family.shot_range("v", 304.0, 306.5), (300.295, 306.885))
+
+    def test_a_scanned_frame_is_the_picture_on_screen_at_its_time(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:                              # black, white from the cut at 1.2 s
+            v = os.path.join(d, "v.mkv")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=64x36:r=25:d=1.2", "-f", "lavfi",
+                            "-i", "color=white:s=64x36:r=25:d=1.8", "-filter_complex", "concat", "-c:v", "mpeg4", v], check=True)
+            white = [i / family.FPS for i, a in family._frames(v) if a[180, 320].mean() > 128]
+        self.assertEqual(white[0], 1.5)                                       # at 1.0 s the picture is still black
 
     def test_overlapping_keyframe_spans_merge(self):
         with patch.object(family, "clean_keys", return_value=[0, 10, 20, 30, 40, 50]):
@@ -309,6 +326,25 @@ class RealRender(unittest.TestCase):
         self.assertEqual(audio, "aac")                                             # the other tracks came along
         sheet = family.proof(out, [(5.0, 6.0)], d / "proof.jpg")
         self.assertGreater(os.path.getsize(sheet), 5000)
+
+    def test_a_film_that_does_not_start_at_zero_is_blurred_on_the_exact_frames(self):
+        # found 2026-12-25: with a 0.083 s start the re-encoded span held the wrong frames and the blur sat 2 frames off
+        import tempfile
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "film.mkv")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=12",
+                            "-c:v", "libx264", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p", "-output_ts_offset", "0.25", src],
+                           check=True, capture_output=True)
+            self.assertAlmostEqual(family._start(src), 0.25, places=2)
+            out = family.render(src, [(4.995, 5.995)], os.path.join(d, "work"))
+
+            def pixels(v):
+                raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(v), "-map", "0:v:0", "-fps_mode", "passthrough", "-pix_fmt",
+                                      "gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+                return np.frombuffer(raw, np.uint8).reshape(-1, 180, 320).astype(int)
+            changed = np.where(np.abs(pixels(src) - pixels(out)).mean(axis=(1, 2)) > 5)[0]
+        self.assertEqual(changed.tolist(), list(range(120, 144)))              # 5.0 s to 6.0 s at 24 fps, not one frame more
 
 
 if __name__ == "__main__":
