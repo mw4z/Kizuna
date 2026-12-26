@@ -26,7 +26,7 @@ exact: {
   "Nothing running. New episodes are picked up automatically.": "لا يوجد شيء قيد التنفيذ. تُلتقط الحلقات الجديدة تلقائيًا.",
   "Nothing has finished yet.": "لم يكتمل شيء بعد.", "Nothing yet.": "لا شيء بعد.", "Nothing scheduled.": "لا شيء مجدول.",
   "No weekly shows yet": "لا توجد عروض أسبوعية بعد", "Pick something airing this season on the": "اختر عرضًا من عروض هذا الموسم في صفحة",
-  "page.": ".", "No air date announced": "لم يُعلن موعد العرض", "No episodes yet": "لا حلقات بعد", "Arabic by hand": "ترجمة يدوية",
+  "page.": ".", "No air date announced": "لم يُعلن موعد العرض", "Season ended": "انتهى الموسم", "Unfollow": "إلغاء المتابعة", "Unfollow?": "إلغاء المتابعة؟", "No episodes yet": "لا حلقات بعد", "Arabic by hand": "ترجمة يدوية",
   "Next up": "التالي", "Preparing Arabic": "تجهيز الترجمة العربية", "Waiting": "بانتظار", "Stalled": "متعثر", "Failed": "فشل",
   "Retrying": "إعادة المحاولة", "Interrupted": "متوقف", "Stopping": "جارٍ الإيقاف", "Checking hourly": "يُفحص كل ساعة",
   "Pause or cancel in Discover →": "أوقف مؤقتًا أو ألغِ من صفحة الاستكشاف ←", "Open queue →": "افتح القائمة ←",

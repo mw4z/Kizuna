@@ -25,8 +25,21 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import socket
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+_getaddrinfo = getattr(socket.getaddrinfo, "__wrapped__", socket.getaddrinfo)   # a reload must not wrap the wrapper
+
+
+def _ipv4_first(*args, **kwargs):
+    # This PC's IPv6 route hangs ~21 s per connection (2026-12-26): DKB, Stremio add-ons and Cinemeta timed out.
+    # IPv6 stays the fallback for hosts that have no IPv4 address.
+    return sorted(_getaddrinfo(*args, **kwargs), key=lambda r: r[0] != socket.AF_INET)
+
+
+_ipv4_first.__wrapped__ = _getaddrinfo
+socket.getaddrinfo = _ipv4_first
+
+HERE =os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import audio_fit  # noqa: E402
 import language   # noqa: E402

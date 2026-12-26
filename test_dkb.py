@@ -7,7 +7,9 @@ import types
 import unittest
 from unittest.mock import patch
 import urllib.parse
+import socket
 
+import agent
 import dkb
 import shows
 shows.FILE = Path(__file__).parent / "fixtures" / "shows.json"   # test list, never the user's
@@ -46,6 +48,21 @@ class DKBTests(unittest.TestCase):
         self.assertEqual(dkb.episode("[DKB] Tokyo Revengers Santen Sensou-hen - S04E07 [1080p].mkv"),
                          ("Tokyo Revengers", "S04E07"))
 
+    def test_dkb_moved_its_search_to_the_home_page(self):
+        # saved 2026-12-26 from https://dkb.lowpolyfire.com/?w=1&query=Black+Clover (/index/releases now answers 404)
+        with patch.object(dkb, "SHOWS", ("Black Clover",)), patch.object(dkb, "fetch") as fetch:
+            fetch.return_value = (Path(__file__).parent / "fixtures" / "dkb-home-search.html").read_bytes()
+            found = dkb.listing("Black Clover")
+        self.assertEqual(fetch.call_args[0][0], "https://dkb.lowpolyfire.com/?w=1&query=Black+Clover")
+        self.assertEqual(dkb.episode(found[0][0]), ("Black Clover", "S02E12"))          # the 900p-only episode
+        self.assertEqual(found[0][1], "https://nyaa.si/download/2199229.torrent")
+
+    def test_900p_only_when_there_is_no_1080p(self):
+        state = {"baseline": {"Ao no Hako": "S02E05"}, "done": {}}
+        p900 = title("S02E06").replace("1080p", "900p")
+        picked = dkb.candidates(state, "Ao no Hako", [(p900, URL), (title("S02E06"), URL), (title("S02E07").replace("1080p", "900p"), URL)])
+        self.assertEqual([t for t, _ in picked], [title("S02E06"), p900, title("S02E07").replace("1080p", "900p")])
+
     def test_only_followed_weekly_1080p_dkb(self):
         for release in (title("S02E06"), title("S02E06", "Unwanted"),
                         title("S02E06").replace("1080p", "720p"),
@@ -54,6 +71,9 @@ class DKBTests(unittest.TestCase):
             parser = dkb.ReleaseLinks()
             parser.feed(f'<a href="{URL}">Torrent</a><a href="magnet:?dn={urllib.parse.quote(release)}">Magnet</a>')
             self.assertEqual(len(parser.releases), int(release == title("S02E06")))
+        parser = dkb.ReleaseLinks()
+        parser.feed(f'<a href="{URL}">T</a><a href="magnet:?dn={urllib.parse.quote(title("S02E06").replace("1080p", "900p"))}">M</a>')
+        self.assertEqual(len(parser.releases), 1)
 
     def test_baseline_new_episode_order_and_duplicates(self):
         state = {"baseline": {}, "done": {}}
@@ -142,6 +162,17 @@ class DKBTests(unittest.TestCase):
             self.assertEqual(Path(path).read_bytes(), b"x" * 123)
             self.assertFalse(Path(path + ".part").exists())
             self.assertFalse(source.exists())
+
+
+class IPv4First(unittest.TestCase):
+    def test_ipv4_addresses_are_tried_before_ipv6_and_ipv6_still_works_alone(self):
+        v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::1", 443, 0, 0))
+        v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.17.89.107", 443))
+        self.assertIs(socket.getaddrinfo, agent._ipv4_first)
+        with patch.object(agent, "_getaddrinfo", return_value=[v6, v4]):
+            self.assertEqual(socket.getaddrinfo("v3-cinemeta.strem.io", 443), [v4, v6])
+        with patch.object(agent, "_getaddrinfo", return_value=[v6]):
+            self.assertEqual(socket.getaddrinfo("ipv6.only", 443), [v6])
 
 
 if __name__ == "__main__":
