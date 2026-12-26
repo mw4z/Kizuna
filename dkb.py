@@ -16,6 +16,8 @@ import shows
 
 SHOWS = None        # tests may pin a tuple; normally the DKB-enabled shows in shows.json (edited on the page)
 STATE = os.path.join(agent.HERE, "dkb-state.json")
+SEARCH = "https://dkb.lowpolyfire.com/?"        # was /index/releases until the site moved its search (404 since 2026-12-26)
+QUALITY = re.compile(r"\[(?:1080|900)p\]")      # 900p when DKB has no 1080p (Black Clover S02E12, 2026-12-19)
 
 
 def names():
@@ -47,7 +49,7 @@ class ReleaseLinks(HTMLParser):
             self.torrent = href
         elif href.startswith("magnet:?"):
             title = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query).get("dn", [""])[0]
-            if self.torrent and title.startswith("[DKB] ") and "[1080p]" in title and "[weekly]" in title:
+            if self.torrent and title.startswith("[DKB] ") and QUALITY.search(title) and "[weekly]" in title:
                 if not self.followed_only or episode(title)[0]:
                     self.releases.append((title, self.torrent))
             self.torrent = None
@@ -70,7 +72,7 @@ def listing(show):
     # shortcut: only DKB's recent results are checked; add pagination for long offline gaps.
     query = urllib.parse.urlencode({"w": 1, "query": show})
     parser = ReleaseLinks()
-    parser.feed(fetch("https://dkb.lowpolyfire.com/index/releases?" + query).decode("utf-8"))
+    parser.feed(fetch(SEARCH + query).decode("utf-8"))
     found = [(t, u) for t, u in parser.releases if episode(t)[0] == show]
     if not found:
         raise ValueError(f"DKB returned no recognizable weekly releases for {show}")
@@ -78,9 +80,9 @@ def listing(show):
 
 
 def search_titles(name):
-    """Every recent DKB 1080p weekly release title matching `name` (used to link a new show)."""
+    """Every recent DKB 1080p/900p weekly release title matching `name` (used to link a new show)."""
     parser = ReleaseLinks(followed_only=False)
-    parser.feed(fetch("https://dkb.lowpolyfire.com/index/releases?" + urllib.parse.urlencode({"w": 1, "query": name}))
+    parser.feed(fetch(SEARCH + urllib.parse.urlencode({"w": 1, "query": name}))
                 .decode("utf-8"))
     return [t for t, _ in parser.releases]
 
@@ -107,7 +109,7 @@ def candidates(state, show, releases):
     return sorted(((t, u) for t, u in releases
                    if number(episode(t)[1]) > number(state["baseline"][show])
                    and f"{show}|{episode(t)[1]}" not in state["done"]),
-                  key=lambda item: number(episode(item[0])[1]))
+                  key=lambda item: (number(episode(item[0])[1]), "[1080p]" not in item[0]))   # 1080p first; the other is then done
 
 
 def existing(folder, wanted):
@@ -124,7 +126,7 @@ def torrent_file(ti, title):
     name = files.file_path(0)
     if (not name or name in (".", "..") or any(c in name for c in '<>:"/\\|?*')
             or name.endswith((" ", ".")) or not name.lower().endswith(".mkv")
-            or not name.startswith("[DKB] ") or "[1080p]" not in name
+            or not name.startswith("[DKB] ") or not QUALITY.search(name)
             or episode(name) != episode(title) or files.file_size(0) <= 0 or files.symlink(0)):
         raise ValueError("unsafe or mismatched torrent filename")
     return name, files.file_size(0)

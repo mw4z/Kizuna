@@ -373,7 +373,7 @@ def series_root(anilist_id):
 
 # ---------------------------------------------------------------- linking a show to DKB and Stremio
 def dkb_lookup(names):
-    """Newest DKB 1080p weekly release whose title matches one of `names` -> {release, season, latest} or None."""
+    """Newest DKB 1080p/900p weekly release whose title matches one of `names` -> {release, season, latest} or None."""
     import dkb
 
     def search(name):
