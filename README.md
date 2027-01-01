@@ -34,7 +34,7 @@ without you lifting a finger.
 | ⏱️ **Timing you can trust** | Every subtitle is matched against the episode's audio; a consistent offset is corrected, an inconsistent one is held for review. |
 | 🔍 **Find & download** | Search movies, series and anime across your Stremio add-ons, check a release's real tracks, then send one episode, a season or a whole show. |
 | 🗣️ **Dub aware** | Files dubbed in your language skip subtitle work; subtitles burned into the picture are detected and left alone. |
-| 👪 **Family audit** *(optional)* | Tick it on a download and the title is held back from Jellyfin until you've reviewed every kissing, nudity or revealing scene it found. Your choices are blurred heavily, cut to cut; the rest of the film is left bit-identical, and you approve a proof sheet before it's added. |
+| 👪 **Family audit** *(optional)* | Tick it on a download and the title is held back from Jellyfin until you've reviewed every kissing, nudity or revealing scene it found. Your choices are blurred heavily and silenced, cut to cut; the rest of the picture is left bit-identical, and you approve a proof sheet before it's added. |
 | 📺 **A real app** | Now, Discover, Weekly, News and Settings pages with progress, schedule, filler marks and news. The interface itself is English or Arabic. |
 | 🧹 **Tidy library** | Watched episodes go to the Recycle Bin a day after Jellyfin marks them played (you choose the delay). Movies are never touched. |
 
@@ -146,7 +146,8 @@ flowchart LR
 **Family audit** (when ticked on a download), between steps 5 and 6: [`family.py`](family.py) scans the film on the
 GPU for kissing, nudity and revealing scenes and widens each to its shot cuts. The title waits on the Now page while
 you mark each scene *Blur* or *Keep* (and add any it missed). Only the frames around your choices are re-encoded,
-HDR10 kept; the result must have the same frame count, decode cleanly at every join and match the original
+HDR10 kept, and every audio track is silent for the blurred time (Dolby tracks keep their own data elsewhere, others
+become lossless FLAC); the result must have the same frame count, decode cleanly at every join and match the original
 everywhere else. You check a proof sheet, approve it, and only then is it delivered.
 
 ## Your data stays yours
