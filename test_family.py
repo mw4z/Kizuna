@@ -323,7 +323,7 @@ class RealRender(unittest.TestCase):
         self.assertFalse(set(family._md5(src, 5.2, .5)) & set(family._md5(out, 5, 1)))  # inside: every frame blurred
         audio = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name",
                                 "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout.strip()
-        self.assertEqual(audio, "aac")                                             # the other tracks came along
+        self.assertEqual(audio, "flac")                                            # silenced losslessly, see RealMute
         sheet = family.proof(out, [(5.0, 6.0)], d / "proof.jpg")
         self.assertGreater(os.path.getsize(sheet), 5000)
 
@@ -345,6 +345,38 @@ class RealRender(unittest.TestCase):
                 return np.frombuffer(raw, np.uint8).reshape(-1, 180, 320).astype(int)
             changed = np.where(np.abs(pixels(src) - pixels(out)).mean(axis=(1, 2)) > 5)[0]
         self.assertEqual(changed.tolist(), list(range(120, 144)))              # 5.0 s to 6.0 s at 24 fps, not one frame more
+
+
+class RealMute(unittest.TestCase):
+    def test_every_track_is_silent_exactly_while_blurred_and_unchanged_elsewhere(self):
+        import tempfile
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:                                # starts at 0.25 s, like some real films
+            src = os.path.join(d, "film.mkv")
+            sound = "aevalsrc=0.4*sin(2*PI*(300+40*t)*t)|0.3*sin(2*PI*500*t):s=48000:d=12"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=12",
+                            "-f", "lavfi", "-i", sound, "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "1:a", "-c:v", "libx264", "-g", "24",
+                            "-bf", "0", "-pix_fmt", "yuv420p", "-c:a:0", "eac3", "-b:a:0", "192k", "-c:a:1", "aac", "-c:a:2", "flac",
+                            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=ara", "-metadata:s:a:1", "title=تعليق",
+                            "-disposition:a:0", "0", "-disposition:a:1", "default", "-output_ts_offset", "0.25", src], check=True, capture_output=True)
+            out = family.render(src, [(3.0, 4.0), (8.0, 9.5)], os.path.join(d, "work"))
+
+            def pcm(path, k):                                                   # by the file's own timestamps: film time + 0.25
+                raw = subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", str(path), "-map", f"0:a:{k}", "-af", "aresample=async=1:first_pts=0",
+                                      "-ac", "1", "-f", "s16le", "-"], capture_output=True).stdout
+                return np.frombuffer(raw, np.int16).astype(int)
+            tags = family._probe(out, "-select_streams", "a", "-show_entries", "stream=codec_name:stream_tags=language,title:stream_disposition=default")
+            self.assertEqual([(s["codec_name"], s["tags"].get("language"), s["tags"].get("title"), s["disposition"]["default"])
+                              for s in tags["streams"]],
+                             [("eac3", "eng", None, 0), ("flac", "ara", "تعليق", 1), ("flac", None, None, 0)])
+            for k in range(3):
+                x, y = pcm(src, k), pcm(out, k)
+                self.assertLess(abs(len(x) - len(y)), 2000)
+                for a, b in ((3.25, 4.25), (8.25, 9.75)):
+                    self.assertLess(np.abs(y[int(a * 48000):int(b * 48000)]).max(), 20, (k, a))
+                for a, b in ((0.4, 3.2), (4.3, 8.2), (9.8, 12.0)):          # same sound at the same moment outside
+                    i, j = int(a * 48000), int(b * 48000)                       # within 1 ms: timestamps are rounded to it
+                    self.assertLess(min(np.abs(x[i:j] - y[i + n:j + n]).max() for n in range(-48, 49)), 3, (k, a))
 
 
 if __name__ == "__main__":

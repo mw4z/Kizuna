@@ -1,4 +1,4 @@
-"""Family audit: find kissing and nudity, let the user decide per scene, blur the approved shots cut to cut.
+"""Family audit: find kissing and nudity, let the user decide per scene, blur and silence the approved shots cut to cut.
 
 Flow for a title queued with "family" on (library_processing):
   1. audit(): frames at 2 fps (GPU decode when possible) scored by CLIP on the GPU against kissing / nudity /
@@ -12,6 +12,7 @@ Flow for a title queued with "family" on (library_processing):
   3. render(): only the stretch between the clean keyframes around each approved shot is re-encoded (same codec,
      HDR10 metadata kept, no B-frames, headers in-band); after it the film's own headers are re-sent; everything else is
      stream-copied bit-identical. Verify: same frame count, clean decode across every join, identical frames outside.
+     mute(): every audio track is silent for the blurred time, its length unchanged.
   4. proof(): a dense sheet (4 fps, each blurred range +/- 10 s) from the FINAL file; published only after approval.
 
 Calibration (The Town, 2026-11-27, every candidate checked by eye): all 8 real scenes found (3 kisses, strip club,
@@ -232,6 +233,108 @@ def proof(video, ranges, out, w=240, h=135, cols=8):
     return out
 
 
+# ---------------------------------------------------------------- sound
+def _probe(path, *args):
+    r = subprocess.run(["ffprobe", "-v", "error", *args, "-of", "json", str(path)], capture_output=True, text=True,
+                       encoding="utf-8", creationflags=agent.NO_CF)
+    return json.loads(r.stdout or "{}")
+
+
+def _audio(path):
+    return _probe(path, "-select_streams", "a", "-show_entries",
+                  "stream=codec_name,channels,channel_layout,sample_rate:stream_disposition").get("streams", [])
+
+
+def _dolby_silenced(video, k, s, ranges, work):
+    """Audio track k (AC3/E-AC3) as a raw stream with the frames touching `ranges` replaced by silent ones, every other
+    byte (Atmos too) as it was -> (path, first timestamp), or None when it can't be done this way."""
+    import shutil
+    if s["codec_name"] not in ("ac3", "eac3"):
+        return None
+    pk = [(float(p["pts_time"]), int(p["size"])) for p in
+          _probe(video, "-select_streams", f"a:{k}", "-show_entries", "packet=pts_time,size").get("packets", []) if "pts_time" in p]
+    step = 1536 / int(s["sample_rate"])
+    if not pk or any(abs(t - pk[0][0] - i * step) > 0.02 for i, (t, _) in enumerate(pk)):
+        return None                                        # gaps or short frames: a raw stream would lose the timing
+    sizes = [n for _, n in pk]
+    es, quiet, out = (work / f"sound{k}{x}.{s['codec_name']}" for x in ("", "-quiet", "-muted"))
+    rate = round(max(set(sizes), key=sizes.count) * 8 / step)
+    made = [subprocess.run(["ffmpeg", "-v", "error", "-y", *args, "-f", s["codec_name"], str(path)], capture_output=True,
+                           creationflags=agent.NO_CF).returncode for args, path in (
+        (["-i", str(video), "-map", f"0:a:{k}", "-c", "copy"], es),
+        (["-f", "lavfi", "-i", f"anullsrc=r={s['sample_rate']}:cl={s.get('channel_layout') or 'stereo'}", "-t", "0.5",
+          "-c:a", s["codec_name"], "-b:a", str(rate)], quiet))]
+    if any(made) or es.stat().st_size != sum(sizes):       # e.g. 7.1, which the encoder doesn't know
+        return None
+    q = [int(p["size"]) for p in _probe(quiet, "-show_entries", "packet=size")["packets"]]
+    silent = quiet.read_bytes()[sum(q[:3]):sum(q[:4])]
+    with open(es, "rb") as src, open(out, "wb") as dst:
+        for t, n in pk:
+            frame = src.read(n)
+            # 12 ms early: a frame's sound rings on 5 ms into the next one
+            dst.write(silent if any(t < b and t + step > a - 0.012 for a, b in ranges) else frame)
+    es.unlink()
+    return out, pk[0][0]
+
+
+def mute(video, ranges, work):
+    """Every audio track of `video`, silent inside `ranges` (the file's own timestamps) -> .mka, or None without audio.
+    Dolby tracks keep their own data around the silence; the others are decoded and stored losslessly as FLAC, as
+    there is no lossless encoder for DTS-HD and a TrueHD stream can't be cut anywhere."""
+    streams = _audio(video)
+    if not streams:
+        return None
+    on = "+".join(f"between(t,{a - 0.01:.3f},{b:.3f})" for a, b in ranges)
+    inputs, maps = [], []
+    for k, s in enumerate(streams):
+        dolby = _dolby_silenced(video, k, s, ranges, work)
+        if dolby:
+            inputs += ["-itsoffset", f"{dolby[1]:.6f}", "-i", str(dolby[0])]
+            maps += ["-map", f"{len(inputs) // 4}:a:0", f"-c:a:{k}", "copy"]
+        else:
+            fmt = "s16|s32" if s["codec_name"] in ("truehd", "mlp", "dts", "flac", "alac") or s["codec_name"].startswith("pcm") else "s16"
+            maps += ["-map", f"0:a:{k}", f"-c:a:{k}", "flac", f"-filter:a:{k}",
+                     f"aformat=sample_fmts={fmt},asetnsamples=n=480:p=0,volume=0:precision=fixed:enable='{on}'"]   # 10 ms steps
+        maps += [f"-map_metadata:s:a:{k}", f"0:s:a:{k}", f"-disposition:a:{k}",
+                 "+".join(n for n, v in s.get("disposition", {}).items() if v) or "0"]
+    out = work / "sound.mka"
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-copyts", "-i", str(video), *inputs, *maps, "-map_chapters", "-1", str(out)],
+                       capture_output=True, text=True, creationflags=agent.NO_CF)
+    if r.returncode:
+        raise RuntimeError("silencing the blurred scenes failed: " + r.stderr[-200:])
+    for f in work.glob("sound*-*.*"):
+        f.unlink()
+    return out
+
+
+def verify_sound(src, out, ranges):
+    """Every track is still there, ends when it did, and is silent in every range (seconds from the film's start)."""
+    tracks = _audio(src)
+    if len(_audio(out)) != len(tracks):
+        raise RuntimeError("the edited film has a different number of audio tracks")
+    length = float(_probe(src, "-show_entries", "format=duration")["format"]["duration"])
+
+    tail = ["-read_intervals", f"{length - 30}%"] if length > 60 else []     # seeking to 0 in a short file can find nothing
+
+    def ends(path):                                        # all streams at once: a seek by one audio track can find nothing
+        last = [0.0] * len(tracks)
+        order = [s["index"] for s in _probe(path, "-select_streams", "a", "-show_entries", "stream=index")["streams"]]
+        for p in _probe(path, *tail, "-show_entries", "packet=stream_index,pts_time").get("packets", []):
+            if p["stream_index"] in order and "pts_time" in p:
+                k = order.index(p["stream_index"])
+                last[k] = max(last[k], float(p["pts_time"]))
+        return last
+    for k, (was, now) in enumerate(zip(ends(src), ends(out))):
+        if abs(was - now) > 0.15:
+            raise RuntimeError(f"audio track {k + 1} no longer matches the picture (ends at {now:.2f} s, not {was:.2f})")
+        for a, b in ranges:
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-ss", f"{a + 0.05}", "-t", f"{b - a - 0.1}", "-i", str(out), "-map", f"0:a:{k}",
+                                "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, creationflags=agent.NO_CF)
+            loud = re.search(r"max_volume: (\S+) dB", r.stderr)
+            if r.returncode or (loud and float(loud[1]) > -60):
+                raise RuntimeError(f"audio track {k + 1} is not silent at {a:.1f}s")
+
+
 # ---------------------------------------------------------------- render
 def _packets(video, a, b):
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{max(0, a)}%{b}",
@@ -340,7 +443,7 @@ def without_dolby_vision(video, work):
 
 
 def render(video, ranges, work, progress=None):
-    """Blur `ranges` in `video` -> path of the edited file in `work`; the source is only read."""
+    """Blur and silence `ranges` in `video` -> path of the edited file in `work`; the source is only read."""
     import shutil
     work = Path(work)
     shutil.rmtree(work, ignore_errors=True)               # pieces left by a crashed attempt would break the cut count
@@ -436,12 +539,17 @@ def render(video, ranges, work, progress=None):
     for p in order:
         p.unlink(missing_ok=True)
     out = work / "family.mkv"
-    r = subprocess.run([agent.MKV + r"\mkvmerge.exe", "-q", "-o", str(out), str(video_only), "-D", str(video)],
+    sound = mute(video, [(a + start, b + start) for a, b in ranges], work)
+    r = subprocess.run([agent.MKV + r"\mkvmerge.exe", "-q", "-o", str(out), str(video_only)]
+                       + (["--no-global-tags", str(sound), "-A"] if sound else []) + ["-D", str(video)],
                        capture_output=True, text=True, creationflags=agent.NO_CF)
     video_only.unlink(missing_ok=True)
+    if sound:
+        sound.unlink(missing_ok=True)
     if r.returncode not in (0, 1):
         raise RuntimeError("adding audio and subtitles failed: " + r.stdout[-200:])
     verify(video, out, [dict(s, k1=s["k1"] - start, k2=s["k2"] - start) for s in spans])      # it seeks with -ss
+    verify_sound(video, out, ranges)
     return out
 
 
